@@ -1,0 +1,221 @@
+namespace zdoctor.rules_universal
+
+priv fn looks_like_secret_assignment(line: str) -> bool {
+    let keys: Vec<str> = [
+        "SECRET_KEY",
+        "JWT_SECRET",
+        "API_SECRET",
+        "PRIVATE_KEY",
+        "AUTH_SECRET",
+        "DB_PASSWORD",
+        "DATABASE_PASSWORD",
+        "ACCESS_TOKEN",
+        "STRIPE_SECRET",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ]
+    for k in keys {
+        if zdoctor.rules_util.contains_word(line, k) && (line.contains("=") || line.contains(":")) {
+            // Skip env lookups
+            if line.contains("getenv")
+                || line.contains("environ")
+                || line.contains("process.env")
+                || line.contains("Bun.env")
+                || line.contains("std::env")
+                || line.contains("env::var")
+                || line.contains("Settings")
+                || line.contains("Field(")
+            {
+                return false
+            }
+            if zdoctor.rules_util.extract_first_quoted(line) is .Some(val) {
+                if !zdoctor.rules_util.is_placeholder_value(val) {
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn has_known_token_prefix(line: str) -> bool {
+    if line.contains("AKIA") && line.len() >= 20u64 {
+        return true
+    }
+    if line.contains("ghp_") && !line.contains("ghp_xxxx") && !line.contains("ghp_example") {
+        return true
+    }
+    if line.contains("sk_live_") && !line.contains("sk_live_xxxx") && !line.contains("sk_live_example") {
+        return true
+    }
+    if line.contains("sk-ant-") && !line.contains("sk-ant-xxxx") && !line.contains("sk-ant-example") {
+        return true
+    }
+    if line.contains("sk-proj-") && !line.contains("sk-proj-xxxx") && !line.contains("sk-proj-example") {
+        return true
+    }
+    false
+}
+
+pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnostic> {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    let rel = sf.rel_path.clone()
+    let is_test = zdoctor.rules_util.is_test_path(rel)
+
+    // 1. Real .env file containing secret-like assignments
+    if rel == ".env" || rel.ends_with("/.env") {
+        let non_empty_secrets: u64 = 0u64
+        for line in sf.lines {
+            let t = line.trim()
+            if t.is_empty() || t.starts_with("#") {
+                continue
+            }
+            if t.contains("=") && !zdoctor.rules_util.is_placeholder_value(t) {
+                non_empty_secrets += 1u64
+            }
+        }
+        if non_empty_secrets > 0u64 {
+            diags.push(zdoctor.model.make_diag(
+                "universal/env-file-present",
+                "universal",
+                "security",
+                "error",
+                rel,
+                1u64,
+                1u64,
+                ".env file with live-looking values present in project tree",
+                "Keep .env in .gitignore and commit only .env.example with placeholder values",
+                "zdoctor",
+                ".env",
+            ))
+        }
+        return diags
+    }
+
+    // 2. Oversized source file (> 800 lines) for code files
+    let is_code = rel.ends_with(".ts")
+        || rel.ends_with(".tsx")
+        || rel.ends_with(".js")
+        || rel.ends_with(".jsx")
+        || rel.ends_with(".py")
+        || rel.ends_with(".rs")
+        || rel.ends_with(".dart")
+    if is_code && !is_test && sf.lines.len() > 800u64 {
+        let count = sf.lines.len()
+        diags.push(zdoctor.model.make_diag(
+            "universal/large-source-file",
+            "universal",
+            "architecture",
+            "warning",
+            rel,
+            1u64,
+            1u64,
+            "Source file has $count lines (exceeds 800-line maintainability threshold)",
+            "Split cohesive modules/components into smaller files for readability and AI context efficiency",
+            "zdoctor",
+            "large-file",
+        ))
+    }
+
+    // 3. Line-by-line universal security & hygiene checks
+    let is_hash = rel.ends_with(".py") || rel.ends_with(".yaml") || rel.ends_with(".yml") || rel.ends_with(".toml")
+    let line_no: u64 = 0u64
+    let fixme_count: u64 = 0u64
+
+    for line in sf.lines {
+        line_no += 1u64
+        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+            if !zdoctor.rules_util.has_inline_disable(line, "universal/private-key-material") {
+                diags.push(zdoctor.model.make_diag(
+                    "universal/private-key-material",
+                    "universal",
+                    "security",
+                    "critical",
+                    rel,
+                    line_no,
+                    1u64,
+                    "PEM private key material detected in repository",
+                    "Remove private key from source, rotate it immediately, and inject via secrets manager",
+                    "zdoctor",
+                    line,
+                ))
+            }
+            continue
+        }
+
+        if !is_test && !zdoctor.rules_util.is_comment_line(line, is_hash) {
+            if !zdoctor.rules_util.has_inline_disable(line, "universal/hardcoded-secret") {
+                if has_known_token_prefix(line) || looks_like_secret_assignment(line) {
+                    diags.push(zdoctor.model.make_diag(
+                        "universal/hardcoded-secret",
+                        "universal",
+                        "security",
+                        "critical",
+                        rel,
+                        line_no,
+                        1u64,
+                        "Hardcoded secret or API credential literal detected",
+                        "Move credential to environment variables or secret manager instead of hardcoding",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+        }
+
+        if is_code && !is_test && fixme_count < 3u64 {
+            if line.contains("FIXME:") || line.contains("HACK:") || line.contains("XXX:") {
+                if !zdoctor.rules_util.has_inline_disable(line, "universal/fixme-hack-debt") {
+                    fixme_count += 1u64
+                    diags.push(zdoctor.model.make_diag(
+                        "universal/fixme-hack-debt",
+                        "universal",
+                        "style",
+                        "info",
+                        rel,
+                        line_no,
+                        zdoctor.rules_util.line_col_of(line, "FIXME"),
+                        "Unresolved FIXME/HACK technical debt marker",
+                        "Resolve the workaround or link to a tracked issue",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+        }
+    }
+
+    diags
+}
+
+pub fn check_workspace_zpkg(root: str, units: Vec<zdoctor.model.DetectedUnit>) -> Vec<zdoctor.model.Diagnostic> needs { std.sys.Fs } {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    for u in units {
+        if !u.has_zpkg {
+            continue
+        }
+        let unit_abs = if u.path == "." {
+            std.path.normalize(root)
+        } else {
+            std.path.join(root, u.path)
+        }
+        let zdocs_exists = std.sys.Fs.exists(std.path.join(unit_abs, "zdocs")) ?? false
+        if !zdocs_exists {
+            let file_ref = if u.path == "." { "zpkg.json" } else { "${u.path}/zpkg.json" }
+            diags.push(zdoctor.model.make_diag(
+                "universal/zpkg-missing-zdocs",
+                "universal",
+                "architecture",
+                "warning",
+                file_ref,
+                1u64,
+                1u64,
+                "zpkg.json found without companion zdocs/ directory",
+                "Run `zpkg docs sync` to restore zdocs/ architecture and convention guides",
+                "zdoctor",
+                "zpkg.json",
+            ))
+        }
+    }
+    diags
+}

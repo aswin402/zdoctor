@@ -1,0 +1,342 @@
+namespace zdoctor.cli
+
+pub const VERSION: str = "0.0.1"
+
+priv fn write_out_text(s: str) needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+priv fn write_line(s: str) needs { std.sys.Stdio } {
+    write_out_text("$s\n")
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    let h = "zdoctor v$VERSION — Universal Native Blood Code Health Doctor\n"
+    h.push("Stacks: React · Flutter · Python · Rust · Bun · Hono (+ Universal & zpkg)\n\n")
+    h.push("USAGE:\n")
+    h.push("  zdoctor [PATH] [OPTIONS]           Scan workspace & score health (0-100)\n")
+    h.push("  zdoctor scan [PATH] [OPTIONS]      Explicit scan subcommand\n")
+    h.push("  zdoctor detect [PATH] [--json]     Detect polyglot stacks & frameworks\n")
+    h.push("  zdoctor rules [list [STACK]]       List built-in diagnostic rules\n")
+    h.push("  zdoctor rules explain <RULE_ID>    Show rationale, examples & fix recipe\n")
+    h.push("  zdoctor init [PATH]                Create starter zdoctor.json config\n")
+    h.push("  zdoctor init-skill [PATH]          Write AI coding agent SKILL.md\n")
+    h.push("  zdoctor mcp                        Run native MCP JSON-RPC stdio server\n\n")
+    h.push("SCAN OPTIONS:\n")
+    h.push("  -v, --verbose                      Show fix suggestions and full diagnostic list\n")
+    h.push("  --score                            Print only the 0-100 integer score\n")
+    h.push("  --format terminal|json|sarif|md    Output format (default: terminal)\n")
+    h.push("  --output PATH                      Write rendered report to file\n")
+    h.push("  --diff [REF]                       Scope to git-changed files (default: HEAD)\n")
+    h.push("  --baseline FILE                    Report only new findings vs saved JSON report\n")
+    h.push("  --threshold N                      Minimum passing score (default: 75)\n")
+    h.push("  --stack NAME                       Only scan one stack (react|flutter|python|rust|bun|hono)\n")
+    h.push("  --no-external                      Run built-in Blood rules only (ultra-fast)\n")
+    h.push("  --no-lint / --no-types             Disable lint or type-checking passes\n")
+    h.push("  --no-dead-code / --no-security     Disable dead-code or security/CVE passes\n")
+    h.push("  --no-custom                        Disable built-in Blood rules\n")
+    h.push("  --no-md                            Do not write NEEDEDFIX.md to project root\n")
+    h.push("  --no-color                         Disable ANSI colors in terminal output\n")
+    h.push("  --warning-exit-code N              Custom exit code when warnings exist (CI)\n")
+    h.push("  -V, --version                      Print version\n")
+    h.push("  -h, --help                         Print this help\n")
+    write_out_text(h)
+}
+
+priv fn run_detect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let target = "."
+    let as_json = false
+    for i in 1u64..args.len() {
+        let a = args[i].clone()
+        if a == "--json" {
+            as_json = true
+        } else if !a.starts_with("-") {
+            target = a
+        }
+    }
+    let units = zdoctor.detector.detect_workspace(target)
+    if as_json {
+        let raw = std.json.encode<Vec<zdoctor.model.DetectedUnit>>(units)
+        let pretty = match try std.json.format_pretty(raw) {
+            .Ok(p) => p,
+            .Err(_) => raw,
+        }
+        write_line(pretty)
+        return 0u8
+    }
+    if units.is_empty() {
+        write_line("No known stack manifests detected in $target")
+        return 0u8
+    }
+    write_line("Detected ${units.len()} workspace unit(s) in $target:")
+    for u in units {
+        let st = std.text.join(u.stacks, ", ")
+        let fw = std.text.join(u.frameworks, ", ")
+        if fw.is_empty() {
+            write_line("  - ${u.path}: [$st]")
+        } else {
+            write_line("  - ${u.path}: [$st] ($fw)")
+        }
+    }
+    0u8
+}
+
+priv fn run_rules(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    let as_json = false
+    let pos: Vec<str> = []
+    for i in 1u64..args.len() {
+        let a = args[i].clone()
+        if a == "--json" {
+            as_json = true
+        } else if !a.starts_with("-") {
+            pos.push(a)
+        }
+    }
+
+    if pos.len() >= 2u64 && pos[0u64] == "explain" {
+        let rid = pos[1u64].clone()
+        if zdoctor.catalog.find_rule(rid) is .Some(meta) {
+            if as_json {
+                let raw = std.json.encode<zdoctor.model.RuleMeta>(meta)
+                let pretty = match try std.json.format_pretty(raw) {
+                    .Ok(p) => p,
+                    .Err(_) => raw,
+                }
+                write_line(pretty)
+            } else {
+                write_out_text(zdoctor.reporter.render_rule_explain(meta))
+            }
+            return 0u8
+        }
+        std.sys.Stdio.eprintln("zdoctor: unknown rule '$rid'")
+        return 1u8
+    }
+
+    let stack = "all"
+    if pos.len() >= 2u64 && pos[0u64] == "list" {
+        stack = pos[1u64].clone()
+    } else if pos.len() == 1u64 && pos[0u64] != "list" {
+        stack = pos[0u64].clone()
+    }
+
+    let rules = zdoctor.catalog.rules_for_stack(stack)
+    if as_json {
+        let raw = std.json.encode<Vec<zdoctor.model.RuleMeta>>(rules)
+        let pretty = match try std.json.format_pretty(raw) {
+            .Ok(p) => p,
+            .Err(_) => raw,
+        }
+        write_line(pretty)
+    } else {
+        write_out_text(zdoctor.reporter.render_rules_list(rules))
+    }
+    0u8
+}
+
+priv fn run_init(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let dir = if args.len() > 1u64 && !args[1u64].starts_with("-") {
+        args[1u64].clone()
+    } else {
+        "."
+    }
+    let path = std.path.join(dir, "zdoctor.json")
+    let body = "${zdoctor.config.default_config_json()}\n"
+    match try std.sys.write_text(path, body) {
+        .Ok(_) => {
+            write_line("Created $path")
+            0u8
+        }
+        .Err(_) => {
+            std.sys.Stdio.eprintln("zdoctor: failed to write $path")
+            1u8
+        }
+    }
+}
+
+priv fn run_init_skill(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let dir = if args.len() > 1u64 && !args[1u64].starts_with("-") {
+        args[1u64].clone()
+    } else {
+        "."
+    }
+    let skill_dir = std.path.join(dir, ".agents/skills/zdoctor")
+    match try std.sys.Fs.make_dir_all(skill_dir) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+    let skill_path = std.path.join(skill_dir, "SKILL.md")
+    match try std.sys.write_text(skill_path, zdoctor.reporter.render_agent_skill_md()) {
+        .Ok(_) => {
+            write_line("Created $skill_path")
+            0u8
+        }
+        .Err(_) => {
+            std.sys.Stdio.eprintln("zdoctor: failed to write $skill_path")
+            1u8
+        }
+    }
+}
+
+priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let opts = zdoctor.scanner.default_scan_options(".")
+    let verbose = false
+    let score_only = false
+    let format = "terminal"
+    let output_path = ""
+    let use_color = true
+    let warn_exit_code: Option<u8> = .None
+
+    let i = start_idx
+    let n = args.len()
+    while i < n {
+        let a = args[i].clone()
+        if a == "--verbose" || a == "-v" {
+            verbose = true
+        } else if a == "--score" {
+            score_only = true
+        } else if a == "--no-external" {
+            opts.no_external = true
+        } else if a == "--no-lint" {
+            opts.no_lint = true
+        } else if a == "--no-types" {
+            opts.no_types = true
+        } else if a == "--no-dead-code" {
+            opts.no_dead_code = true
+        } else if a == "--no-security" {
+            opts.no_security = true
+        } else if a == "--no-custom" {
+            opts.no_custom = true
+        } else if a == "--no-md" {
+            opts.no_md = true
+        } else if a == "--no-color" {
+            use_color = false
+        } else if a == "--json" {
+            format = "json"
+        } else if a == "--format" && i + 1u64 < n {
+            i += 1u64
+            format = args[i].clone()
+        } else if a == "--output" && i + 1u64 < n {
+            i += 1u64
+            output_path = args[i].clone()
+        } else if a == "--baseline" && i + 1u64 < n {
+            i += 1u64
+            opts.baseline_path = args[i].clone()
+        } else if a == "--stack" && i + 1u64 < n {
+            i += 1u64
+            opts.stack_filter = args[i].clone()
+        } else if a == "--threshold" && i + 1u64 < n {
+            i += 1u64
+            let tv_opt: Option<u64> = try std.num.parse_u64(args[i])
+            if tv_opt is .Some(tv) {
+                opts.threshold_override = .Some(tv)
+            }
+        } else if a == "--warning-exit-code" && i + 1u64 < n {
+            i += 1u64
+            let wv_opt: Option<u64> = try std.num.parse_u64(args[i])
+            if wv_opt is .Some(wv) {
+                let clamped = std.num.clamp(wv, 2u64, 255u64)
+                warn_exit_code = .Some(clamped.to_u8())
+            }
+        } else if a == "--diff" {
+            opts.use_diff = true
+            if i + 1u64 < n && !args[i + 1u64].starts_with("-") {
+                i += 1u64
+                opts.diff_ref = args[i].clone()
+            } else {
+                opts.diff_ref = "HEAD"
+            }
+        } else if !a.starts_with("-") {
+            opts.root = a
+        } else {
+            std.sys.Stdio.eprintln("zdoctor: unknown flag '$a' (try --help)")
+            return 2u8
+        }
+        i += 1u64
+    }
+
+    let report = zdoctor.scanner.scan_workspace(opts)
+
+    // Write NEEDEDFIX.md unless suppressed or in --score mode
+    if !opts.no_md && !score_only && format == "terminal" {
+        let md_path = std.path.join(opts.root, "NEEDEDFIX.md")
+        match try std.sys.write_text(md_path, zdoctor.reporter.render_neededfix_md(report)) {
+            .Ok(_) => {}
+            .Err(_) => {}
+        }
+    }
+
+    let rendered = if score_only {
+        "${report.summary.score}\n"
+    } else if format == "json" {
+        "${zdoctor.reporter.render_json(report)}\n"
+    } else if format == "sarif" {
+        zdoctor.reporter.render_sarif(report)
+    } else if format == "md" || format == "markdown" {
+        zdoctor.reporter.render_neededfix_md(report)
+    } else {
+        zdoctor.reporter.render_terminal(report, verbose, use_color)
+    }
+
+    if !output_path.is_empty() {
+        match try std.sys.write_text(output_path, rendered) {
+            .Ok(_) => {
+                if !score_only {
+                    write_line("Wrote report to $output_path")
+                }
+            }
+            .Err(_) => {
+                std.sys.Stdio.eprintln("zdoctor: failed to write $output_path")
+                return 1u8
+            }
+        }
+    } else {
+        write_out_text(rendered)
+    }
+
+    if !report.summary.passed {
+        return 1u8
+    }
+    if !score_only && report.summary.warnings > 0u64 {
+        if warn_exit_code is .Some(wc) {
+            return wc
+        }
+    }
+    0u8
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if args.is_empty() {
+        return run_scan_cmd(args, 0u64)
+    }
+    let first = args[0u64].clone()
+    if first == "--help" || first == "-h" || first == "help" {
+        print_help()
+        return 0u8
+    }
+    if first == "--version" || first == "-V" || first == "version" {
+        write_line(VERSION)
+        return 0u8
+    }
+    if first == "scan" {
+        return run_scan_cmd(args, 1u64)
+    }
+    if first == "detect" {
+        return run_detect(args)
+    }
+    if first == "rules" {
+        return run_rules(args)
+    }
+    if first == "init" {
+        return run_init(args)
+    }
+    if first == "init-skill" {
+        return run_init_skill(args)
+    }
+    if first == "mcp" {
+        return zdoctor.mcp.serve_stdio()
+    }
+    run_scan_cmd(args, 0u64)
+}

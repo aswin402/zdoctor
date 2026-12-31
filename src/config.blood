@@ -1,0 +1,171 @@
+namespace zdoctor.config
+
+@derive(std.Eq, std.Json)
+pub struct Config {
+    threshold: u64
+    external_tools: bool
+    lint: bool
+    types: bool
+    dead_code: bool
+    security: bool
+    custom_rules: bool
+    write_md: bool
+    ignore_rules: Vec<str>
+    ignore_files: Vec<str>
+    enabled_stacks: Vec<str>
+}
+
+pub fn default_config() -> Config {
+    Config {
+        threshold: 75u64,
+        external_tools: true,
+        lint: true,
+        types: true,
+        dead_code: true,
+        security: true,
+        custom_rules: true,
+        write_md: true,
+        ignore_rules: [],
+        ignore_files: [],
+        enabled_stacks: [],
+    }
+}
+
+pub fn default_config_json() -> str {
+    let cfg = default_config()
+    let raw = std.json.encode<Config>(cfg)
+    match try std.json.format_pretty(raw) {
+        .Ok(pretty) => pretty,
+        .Err(_) => raw,
+    }
+}
+
+priv fn read_bool_field(root: std.json.Value, key: str, fallback: bool) -> bool {
+    let .Some(v) = root.get_view(key) else {
+        return fallback
+    }
+    v.as_bool() ?? fallback
+}
+
+priv fn read_u64_field(root: std.json.Value, key: str, fallback: u64) -> u64 {
+    let .Some(v) = root.get_view(key) else {
+        return fallback
+    }
+    v.as_u64() ?? fallback
+}
+
+priv fn read_str_list(root: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(arr) = root.get_view(key) else {
+        return out
+    }
+    if !arr.is_array() {
+        return out
+    }
+    let n = arr.len()
+    for i in 0u64..n {
+        if arr.at_view(i) is .Some(item) {
+            if item.as_str() is .Some(s) {
+                out.push(move s)
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_config_json(text: str) -> Config {
+    let cfg = default_config()
+    let parsed = match try std.json.Value.parse(text) {
+        .Ok(v) => v,
+        .Err(_) => return cfg,
+    }
+    if !parsed.is_object() {
+        return cfg
+    }
+
+    cfg.threshold = read_u64_field(parsed, "threshold", cfg.threshold)
+    cfg.external_tools = read_bool_field(parsed, "external_tools", cfg.external_tools)
+    cfg.lint = read_bool_field(parsed, "lint", cfg.lint)
+    cfg.types = read_bool_field(parsed, "types", cfg.types)
+    cfg.dead_code = read_bool_field(parsed, "dead_code", cfg.dead_code)
+    cfg.security = read_bool_field(parsed, "security", cfg.security)
+    cfg.custom_rules = read_bool_field(parsed, "custom_rules", cfg.custom_rules)
+    cfg.write_md = read_bool_field(parsed, "write_md", cfg.write_md)
+
+    let ir = read_str_list(parsed, "ignore_rules")
+    if !ir.is_empty() {
+        cfg.ignore_rules = ir
+    }
+    let igf = read_str_list(parsed, "ignore_files")
+    if !igf.is_empty() {
+        cfg.ignore_files = igf
+    }
+    let es = read_str_list(parsed, "enabled_stacks")
+    if !es.is_empty() {
+        cfg.enabled_stacks = es
+    }
+
+    // Also support nested "ignore": { "rules": [...], "files": [...] } like py_doctor
+    if parsed.get_view("ignore") is .Some(ig_obj) {
+        if ig_obj.is_object() {
+            let nested_rules = read_str_list(ig_obj, "rules")
+            for r in nested_rules {
+                cfg.ignore_rules.push(r.clone())
+            }
+            let nested_files = read_str_list(ig_obj, "files")
+            for f in nested_files {
+                cfg.ignore_files.push(f.clone())
+            }
+        }
+    }
+
+    cfg
+}
+
+pub fn load_config(root: str) -> Config needs { std.sys.Fs } {
+    let candidates: Vec<str> = [
+        std.path.join(root, "zdoctor.json"),
+        std.path.join(root, ".zdoctor.json"),
+        std.path.join(root, "zdoctor.config.json"),
+    ]
+    for path in candidates {
+        let exists = std.sys.Fs.exists(path) ?? false
+        if exists {
+            let text_opt: Option<str> = try std.sys.Fs.read_text(path)
+            if text_opt is .Some(text) {
+                return parse_config_json(text)
+            }
+        }
+    }
+    default_config()
+}
+
+pub fn is_rule_ignored(cfg: Config, rule_id: str) -> bool {
+    for pattern in cfg.ignore_rules {
+        if pattern == rule_id {
+            return true
+        }
+        if pattern.ends_with("*") {
+            let prefix = pattern[0u64..(pattern.len() - 1u64)]
+            if rule_id.starts_with(prefix) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn is_stack_enabled(cfg: Config, stack: str) -> bool {
+    if cfg.enabled_stacks.is_empty() {
+        return true
+    }
+    if stack == "universal" {
+        return true
+    }
+    for s in cfg.enabled_stacks {
+        if s == stack {
+            return true
+        }
+    }
+    false
+}

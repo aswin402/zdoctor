@@ -1,0 +1,211 @@
+namespace zdoctor.rules_react
+
+priv fn is_react_file(rel: str) -> bool {
+    rel.ends_with(".tsx")
+        || rel.ends_with(".jsx")
+        || rel.ends_with(".ts")
+        || rel.ends_with(".js")
+}
+
+pub fn check_file(sf: zdoctor.fs_walk.SourceFile, is_nextjs: bool) -> Vec<zdoctor.model.Diagnostic> {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    let rel = sf.rel_path.clone()
+    if !is_react_file(rel) || zdoctor.rules_util.is_test_path(rel) {
+        return diags
+    }
+    let is_jsx = rel.ends_with(".tsx") || rel.ends_with(".jsx")
+    let lines = sf.lines
+    let total = lines.len()
+
+    let in_effect = false
+    let effect_start: u64 = 0u64
+    let effect_depth: i64 = 0
+    let effect_has_sub = false
+    let effect_sub_line: u64 = 0u64
+    let effect_has_cleanup = false
+
+    let i: u64 = 0u64
+    while i < total {
+        let line = lines[i].clone()
+        let line_no = i + 1u64
+        if zdoctor.rules_util.is_comment_line(line, false) {
+            i += 1u64
+            continue
+        }
+        let t = line.trim()
+
+        // Track useEffect blocks via brace balance for fetch & missing-cleanup rules
+        if t.contains("useEffect(") {
+            in_effect = true
+            effect_start = line_no
+            effect_depth = 0
+            effect_has_sub = false
+            effect_sub_line = line_no
+            effect_has_cleanup = false
+        }
+
+        if in_effect {
+            let k: u64 = 0u64
+            while k < t.len() {
+                let b = t.byte(k)
+                if b == 123u8 {
+                    effect_depth += 1
+                } else if b == 125u8 {
+                    effect_depth -= 1
+                }
+                k += 1u64
+            }
+
+            if (t.contains("fetch(") || t.contains("axios.get("))
+                && !sf.content.contains("AbortController")
+                && !zdoctor.rules_util.has_inline_disable(line, "react/fetch-in-use-effect")
+            {
+                diags.push(zdoctor.model.make_diag(
+                    "react/fetch-in-use-effect",
+                    "react",
+                    "architecture",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "fetch("),
+                    "Direct data fetching inside `useEffect` without AbortController",
+                    "Use TanStack Query, a framework loader, Server Components, or wire an AbortController",
+                    "zdoctor",
+                    line,
+                ))
+            }
+
+            if t.contains("addEventListener(") || t.contains("setInterval(") {
+                effect_has_sub = true
+                effect_sub_line = line_no
+            }
+            if t.contains("return ()")
+                || t.contains("return function")
+                || t.contains("removeEventListener(")
+                || t.contains("clearInterval(")
+            {
+                effect_has_cleanup = true
+            }
+
+            if effect_depth <= 0 && line_no > effect_start {
+                if effect_has_sub && !effect_has_cleanup {
+                    if !zdoctor.rules_util.has_inline_disable(lines[effect_sub_line - 1u64], "react/effect-missing-cleanup") {
+                        diags.push(zdoctor.model.make_diag(
+                            "react/effect-missing-cleanup",
+                            "react",
+                            "performance",
+                            "error",
+                            rel,
+                            effect_sub_line,
+                            1u64,
+                            "Subscription or interval in `useEffect` without a cleanup return function",
+                            "Return a cleanup function (`return () => { removeEventListener/clearInterval }`) from useEffect",
+                            "zdoctor",
+                            lines[effect_sub_line - 1u64],
+                        ))
+                    }
+                }
+                in_effect = false
+            }
+        }
+
+        // 1. dangerouslySetInnerHTML
+        if t.contains("dangerouslySetInnerHTML") {
+            if !zdoctor.rules_util.has_inline_disable(line, "react/dangerously-set-inner-html") {
+                diags.push(zdoctor.model.make_diag(
+                    "react/dangerously-set-inner-html",
+                    "react",
+                    "security",
+                    "critical",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "dangerouslySetInnerHTML"),
+                    "`dangerouslySetInnerHTML` introduces XSS risk if HTML is not strictly sanitized",
+                    "Render JSX elements directly or sanitize with DOMPurify and annotate `// zdoctor-ignore`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 2. Array index as JSX key
+        if is_jsx && (t.contains("key={index}") || t.contains("key={idx}") || t.contains("key={i}")) {
+            if !zdoctor.rules_util.has_inline_disable(line, "react/array-index-key") {
+                diags.push(zdoctor.model.make_diag(
+                    "react/array-index-key",
+                    "react",
+                    "performance",
+                    "error",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "key="),
+                    "Array index used as React `key` prop",
+                    "Use a stable unique identifier (e.g., `key={item.id}`) instead of the loop index",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 3. target="_blank" without rel="noopener"
+        if is_jsx && (t.contains("target=\"_blank\"") || t.contains("target='_blank'")) && !t.contains("noopener") {
+            if !zdoctor.rules_util.has_inline_disable(line, "react/target-blank-noopener") {
+                diags.push(zdoctor.model.make_diag(
+                    "react/target-blank-noopener",
+                    "react",
+                    "security",
+                    "error",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "target="),
+                    "`target=\"_blank\"` link missing `rel=\"noopener noreferrer\"`",
+                    "Add `rel=\"noopener noreferrer\"` to prevent window.opener tabnabbing",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 4. Stray console.log in JSX/TSX components
+        if is_jsx && t.contains("console.log(") {
+            if !zdoctor.rules_util.has_inline_disable(line, "react/console-in-component") {
+                diags.push(zdoctor.model.make_diag(
+                    "react/console-in-component",
+                    "react",
+                    "style",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "console.log"),
+                    "Debug `console.log()` left inside React component",
+                    "Remove debug console.log calls from component render/event paths",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 5. Raw <img> tag in Next.js
+        if is_nextjs && is_jsx && (t.contains("<img ") || t.contains("<img\t")) {
+            if !zdoctor.rules_util.has_inline_disable(line, "react/nextjs-img-tag") {
+                diags.push(zdoctor.model.make_diag(
+                    "react/nextjs-img-tag",
+                    "react",
+                    "performance",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "<img"),
+                    "Raw `<img>` element used in Next.js project",
+                    "Replace with `Image` from `next/image` for automatic sizing, lazy loading, and modern formats",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        i += 1u64
+    }
+
+    diags
+}

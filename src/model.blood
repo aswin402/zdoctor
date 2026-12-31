@@ -1,0 +1,208 @@
+namespace zdoctor.model
+
+@derive(std.Eq, Copy, std.Json)
+pub enum Stack {
+    Universal,
+    React,
+    Flutter,
+    Python,
+    Rust,
+    Bun,
+    Hono,
+}
+
+@derive(std.Eq, Copy, std.Json)
+pub enum Severity {
+    Critical,
+    Error,
+    Warning,
+    Info,
+}
+
+@derive(std.Eq, Copy, std.Json)
+pub enum Category {
+    Correctness,
+    Security,
+    Performance,
+    Architecture,
+    DeadCode,
+    Types,
+    Dependencies,
+    Style,
+}
+
+@derive(std.Eq, std.Json)
+pub struct Diagnostic {
+    rule_id: str
+    stack: str
+    category: str
+    severity: str
+    file: str
+    line: u64
+    column: u64
+    message: str
+    suggestion: str
+    source: str
+    fingerprint: str
+}
+
+@derive(std.Eq, std.Json)
+pub struct RuleMeta {
+    id: str
+    stack: str
+    category: str
+    severity: str
+    title: str
+    why: str
+    fix: str
+    bad_example: str
+    good_example: str
+}
+
+@derive(std.Eq, std.Json)
+pub struct DetectedUnit {
+    path: str
+    stacks: Vec<str>
+    frameworks: Vec<str>
+    has_zpkg: bool
+    zpkg_stack: str
+}
+
+@derive(std.Eq, std.Json)
+pub struct EngineStatus {
+    engine: str
+    stack: str
+    unit_path: str
+    status: str
+    findings: u64
+    detail: str
+}
+
+@derive(std.Eq, std.Json)
+pub struct CategoryScore {
+    category: str
+    score: u64
+    issues: u64
+}
+
+@derive(std.Eq, std.Json)
+pub struct TopFix {
+    rule_id: str
+    severity: str
+    count: u64
+    impact_points: u64
+    suggestion: str
+}
+
+@derive(std.Eq, std.Json)
+pub struct ScoreSummary {
+    score: u64
+    label: str
+    threshold: u64
+    passed: bool
+    scanned_files: u64
+    critical: u64
+    errors: u64
+    warnings: u64
+    info: u64
+    dead_code: u64
+    security: u64
+    dependencies: u64
+    categories: Vec<CategoryScore>
+    top_fixes: Vec<TopFix>
+}
+
+@derive(std.Eq, std.Json)
+pub struct ScanReport {
+    version: str
+    root: str
+    diff_ref: str
+    baseline_path: str
+    units: Vec<DetectedUnit>
+    engines: Vec<EngineStatus>
+    summary: ScoreSummary
+    diagnostics: Vec<Diagnostic>
+}
+
+pub fn stack_name(s: Stack) -> str {
+    match s {
+        Stack.Universal => "universal",
+        Stack.React => "react",
+        Stack.Flutter => "flutter",
+        Stack.Python => "python",
+        Stack.Rust => "rust",
+        Stack.Bun => "bun",
+        Stack.Hono => "hono",
+    }
+}
+
+pub fn severity_name(s: Severity) -> str {
+    match s {
+        Severity.Critical => "critical",
+        Severity.Error => "error",
+        Severity.Warning => "warning",
+        Severity.Info => "info",
+    }
+}
+
+pub fn category_name(c: Category) -> str {
+    match c {
+        Category.Correctness => "correctness",
+        Category.Security => "security",
+        Category.Performance => "performance",
+        Category.Architecture => "architecture",
+        Category.DeadCode => "dead-code",
+        Category.Types => "types",
+        Category.Dependencies => "dependencies",
+        Category.Style => "style",
+    }
+}
+
+pub fn severity_rank(sev: str) -> u64 {
+    if sev == "critical" {
+        return 0u64
+    }
+    if sev == "error" {
+        return 1u64
+    }
+    if sev == "warning" {
+        return 2u64
+    }
+    3u64
+}
+
+pub fn compute_fingerprint(rule_id: str, file: str, line_text: str) -> str {
+    let trimmed = line_text.trim()
+    let payload = "$rule_id|$file|$trimmed"
+    let h = std.hash.fnv1a(std.bytes.of_str(payload).view_of())
+    std.text.fmt_hex_u64(h, 16u64)
+}
+
+pub fn make_diag(
+    rule_id: str,
+    stack: str,
+    category: str,
+    severity: str,
+    file: str,
+    line: u64,
+    column: u64,
+    message: str,
+    suggestion: str,
+    source: str,
+    line_text: str,
+) -> Diagnostic {
+    let fp = compute_fingerprint(rule_id, file, line_text)
+    Diagnostic {
+        rule_id: rule_id.clone(),
+        stack: stack.clone(),
+        category: category.clone(),
+        severity: severity.clone(),
+        file: file.clone(),
+        line: line,
+        column: column,
+        message: message.clone(),
+        suggestion: suggestion.clone(),
+        source: source.clone(),
+        fingerprint: fp,
+    }
+}

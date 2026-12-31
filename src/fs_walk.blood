@@ -1,0 +1,186 @@
+namespace zdoctor.fs_walk
+
+@derive(std.Eq)
+pub struct SourceFile {
+    rel_path: str
+    abs_path: str
+    content: str
+    lines: Vec<str>
+}
+
+pub const MAX_FILE_BYTES: u64 = 1048576u64
+
+pub fn is_default_skip_dir(name: str) -> bool {
+    name == ".git"
+        || name == "node_modules"
+        || name == "target"
+        || name == ".venv"
+        || name == "venv"
+        || name == "env"
+        || name == "__pycache__"
+        || name == ".mypy_cache"
+        || name == ".ruff_cache"
+        || name == ".pytest_cache"
+        || name == ".dart_tool"
+        || name == "build"
+        || name == "dist"
+        || name == ".next"
+        || name == ".nuxt"
+        || name == ".turbo"
+        || name == ".cache"
+        || name == "coverage"
+        || name == "android"
+        || name == "ios"
+        || name == ".idea"
+        || name == ".vscode"
+        || name == "vendor"
+        || name == ".blood"
+}
+
+pub fn is_supported_source_ext(path: str) -> bool {
+    path.ends_with(".ts")
+        || path.ends_with(".tsx")
+        || path.ends_with(".js")
+        || path.ends_with(".jsx")
+        || path.ends_with(".mjs")
+        || path.ends_with(".cjs")
+        || path.ends_with(".py")
+        || path.ends_with(".rs")
+        || path.ends_with(".dart")
+        || path.ends_with(".yml")
+        || path.ends_with(".yaml")
+        || path.ends_with("package.json")
+        || path.ends_with("tsconfig.json")
+        || path.ends_with("Cargo.toml")
+        || path.ends_with("pyproject.toml")
+        || path.ends_with("pubspec.yaml")
+        || path.ends_with("bunfig.toml")
+        || path.ends_with("zpkg.json")
+        || path.ends_with(".env")
+}
+
+pub fn should_ignore_path(rel_path: str, ignore_patterns: Vec<str>) -> bool {
+    for raw_pat in ignore_patterns {
+        let pat = raw_pat.trim()
+        if pat.is_empty() || pat.starts_with("#") {
+            continue
+        }
+        let cleaned = if pat.ends_with("/") {
+            pat[0u64..(pat.len() - 1u64)].clone()
+        } else {
+            pat.clone()
+        }
+        if cleaned.is_empty() {
+            continue
+        }
+        if rel_path == cleaned
+            || rel_path.starts_with("$cleaned/")
+            || rel_path.contains("/$cleaned/")
+            || rel_path.ends_with("/$cleaned")
+            || rel_path.contains(cleaned)
+        {
+            return true
+        }
+    }
+    false
+}
+
+pub fn load_gitignore_patterns(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let gi_path = std.path.join(root, ".gitignore")
+    let exists = std.sys.Fs.exists(gi_path) ?? false
+    if !exists {
+        return out
+    }
+    let text_opt: Option<str> = try std.sys.Fs.read_text(gi_path)
+    let .Some(text) = text_opt else {
+        return out
+    }
+    for line in text.lines() {
+        let t = line.trim()
+        if t.is_empty() || t.starts_with("#") || t.starts_with("!") {
+            continue
+        }
+        // Keep simple directory/path entries without glob wildcards so matching stays exact
+        if !t.contains("*") && !t.contains("?") && !t.contains("[") {
+            out.push(t)
+        }
+    }
+    out
+}
+
+priv fn walk_recursive(
+    root: str,
+    rel_dir: str,
+    ignore_patterns: Vec<str>,
+    depth: u64,
+    mut out: Vec<SourceFile>,
+) needs { std.sys.Fs } {
+    if depth > 14u64 {
+        return
+    }
+    let cur_abs = if rel_dir.is_empty() {
+        root.clone()
+    } else {
+        std.path.join(root, rel_dir)
+    }
+    let entries = match try std.sys.Fs.list(cur_abs) {
+        .Ok(es) => es,
+        .Err(_) => return,
+    }
+    for entry in entries {
+        let name = entry.name.clone()
+        let child_rel = if rel_dir.is_empty() {
+            name.clone()
+        } else {
+            "$rel_dir/$name"
+        }
+
+        if entry.kind == std.sys.FileKind.Dir {
+            if is_default_skip_dir(name) {
+                continue
+            }
+            // Allow .github (for CI workflow checks) while skipping other dot-dirs
+            if name.starts_with(".") && name != ".github" {
+                continue
+            }
+            if should_ignore_path(child_rel, ignore_patterns) {
+                continue
+            }
+            walk_recursive(root, child_rel, ignore_patterns, depth + 1u64, mut out)
+        } else if entry.kind == std.sys.FileKind.File {
+            if !is_supported_source_ext(child_rel) {
+                continue
+            }
+            if should_ignore_path(child_rel, ignore_patterns) {
+                continue
+            }
+            let abs = std.path.join(root, child_rel)
+            let bytes = match try std.sys.Fs.read_regular_bounded(abs, MAX_FILE_BYTES) {
+                .Ok(b) => b,
+                .Err(_) => continue,
+            }
+            let text = match try bytes.to_str() {
+                .Ok(s) => s,
+                .Err(_) => continue,
+            }
+            let lines = text.lines()
+            out.push(SourceFile {
+                rel_path: child_rel,
+                abs_path: abs,
+                content: text,
+                lines: lines,
+            })
+        }
+    }
+}
+
+pub fn collect_source_files(root: str, extra_ignores: Vec<str>) -> Vec<SourceFile> needs { std.sys.Fs } {
+    let patterns = load_gitignore_patterns(root)
+    for p in extra_ignores {
+        patterns.push(p.clone())
+    }
+    let files: Vec<SourceFile> = []
+    walk_recursive(root, "", patterns, 0u64, mut files)
+    files
+}

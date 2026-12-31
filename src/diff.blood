@@ -1,0 +1,98 @@
+namespace zdoctor.diff
+
+pub fn changed_files_from_git(root: str, diff_ref: str) -> Set<str> needs { std.sys.Process } {
+    let files: Set<str> = Set.new()
+    let target_ref = if diff_ref.is_empty() { "HEAD" } else { diff_ref.clone() }
+
+    // Modified/added tracked files vs diff_ref
+    let diff_out = zdoctor.engines.run_cmd("git", ["diff", "--name-only", target_ref], root)
+    if diff_out.found {
+        for line in diff_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                files.insert(t)
+            }
+        }
+    }
+
+    // Also include staged changes & untracked files so local pre-commit works seamlessly
+    let staged_out = zdoctor.engines.run_cmd("git", ["diff", "--cached", "--name-only"], root)
+    if staged_out.found {
+        for line in staged_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                files.insert(t)
+            }
+        }
+    }
+
+    let untracked_out = zdoctor.engines.run_cmd("git", ["ls-files", "--others", "--exclude-standard"], root)
+    if untracked_out.found {
+        for line in untracked_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                files.insert(t)
+            }
+        }
+    }
+
+    files
+}
+
+pub fn filter_by_changed_files(
+    diagnostics: Vec<zdoctor.model.Diagnostic>,
+    changed: Set<str>,
+) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for d in diagnostics {
+        if changed.contains(d.file) {
+            out.push(d.clone())
+        }
+    }
+    out
+}
+
+pub fn parse_baseline_fingerprints(baseline_json: str) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    let val = match try std.json.Value.parse(baseline_json) {
+        .Ok(v) => v,
+        .Err(_) => return counts,
+    }
+    let .Some(diags) = val.get_view("diagnostics") else {
+        return counts
+    }
+    if !diags.is_array() {
+        return counts
+    }
+    let n = diags.len()
+    for i in 0u64..n {
+        let .Some(item) = diags.at_view(i) else { continue }
+        let fp = if item.get_view("fingerprint") is .Some(fv) {
+            fv.as_str() ?? ""
+        } else {
+            ""
+        }
+        if !fp.is_empty() {
+            let prev = counts.lookup(fp) ?? 0u64
+            counts.insert(fp, prev + 1u64)
+        }
+    }
+    counts
+}
+
+pub fn filter_by_baseline(
+    diagnostics: Vec<zdoctor.model.Diagnostic>,
+    baseline_json: str,
+) -> Vec<zdoctor.model.Diagnostic> {
+    let remaining = parse_baseline_fingerprints(baseline_json)
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for d in diagnostics {
+        let avail = remaining.lookup(d.fingerprint) ?? 0u64
+        if avail > 0u64 {
+            remaining.insert(d.fingerprint.clone(), avail - 1u64)
+        } else {
+            out.push(d.clone())
+        }
+    }
+    out
+}

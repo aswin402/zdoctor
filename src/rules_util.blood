@@ -1,0 +1,196 @@
+namespace zdoctor.rules_util
+
+pub fn is_ident_byte(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 95u8
+}
+
+pub fn has_inline_disable(line: str, rule_id: str) -> bool {
+    if !line.contains("zdoctor-ignore") {
+        return false
+    }
+    if line.contains("zdoctor-ignore: $rule_id") || line.contains("zdoctor-ignore:$rule_id") {
+        return true
+    }
+    // Bare zdoctor-ignore (not followed by ':') disables all rules on this line
+    match try line.find("zdoctor-ignore") {
+        .Ok(idx) => {
+            let after = idx + 14u64
+            if after >= line.len() {
+                return true
+            }
+            let next = line.byte(after)
+            next != 58u8
+        }
+        .Err(_) => false,
+    }
+}
+
+pub fn is_test_path(rel_path: str) -> bool {
+    rel_path.starts_with("tests/")
+        || rel_path.starts_with("test/")
+        || rel_path.contains("/tests/")
+        || rel_path.contains("/test/")
+        || rel_path.contains("/__tests__/")
+        || rel_path.contains("/fixtures/")
+        || rel_path.contains("/mocks/")
+        || rel_path.ends_with("_test.py")
+        || rel_path.ends_with("_test.rs")
+        || rel_path.ends_with("_test.dart")
+        || rel_path.ends_with("_tests.blood")
+        || rel_path.ends_with(".test.ts")
+        || rel_path.ends_with(".test.tsx")
+        || rel_path.ends_with(".test.js")
+        || rel_path.ends_with(".test.jsx")
+        || rel_path.ends_with(".spec.ts")
+        || rel_path.ends_with(".spec.tsx")
+        || rel_path.ends_with(".spec.js")
+        || rel_path.ends_with(".spec.jsx")
+        || rel_path.contains("/test_")
+        || rel_path.starts_with("test_")
+}
+
+pub fn is_comment_line(line: str, hash_comments: bool) -> bool {
+    let t = line.trim()
+    if t.is_empty() {
+        return true
+    }
+    if hash_comments {
+        return t.starts_with("#")
+    }
+    t.starts_with("//") || t.starts_with("/*") || t.starts_with("*")
+}
+
+pub fn indent_width(line: str) -> u64 {
+    let i: u64 = 0u64
+    let n = line.len()
+    while i < n {
+        let b = line.byte(i)
+        if b == 32u8 {
+            i += 1u64
+        } else if b == 9u8 {
+            i += 4u64
+        } else {
+            break
+        }
+    }
+    i
+}
+
+pub fn contains_word(haystack: str, word: str) -> bool {
+    if word.is_empty() || word.len() > haystack.len() {
+        return false
+    }
+    let pos: u64 = 0u64
+    let hlen = haystack.len()
+    let wlen = word.len()
+    while pos <= hlen - wlen {
+        match try haystack.find_from(word, pos) {
+            .Ok(found) => {
+                let left_ok = if found == 0u64 {
+                    true
+                } else {
+                    !is_ident_byte(haystack.byte(found - 1u64))
+                }
+                let end = found + wlen
+                let right_ok = if end >= hlen {
+                    true
+                } else {
+                    !is_ident_byte(haystack.byte(end))
+                }
+                if left_ok && right_ok {
+                    return true
+                }
+                pos = found + 1u64
+            }
+            .Err(_) => return false,
+        }
+    }
+    false
+}
+
+pub fn contains_call(line: str, fn_name: str) -> bool {
+    let needle = "$fn_name("
+    if needle.len() > line.len() {
+        return false
+    }
+    let pos: u64 = 0u64
+    let hlen = line.len()
+    let nlen = needle.len()
+    while pos <= hlen - nlen {
+        match try line.find_from(needle, pos) {
+            .Ok(found) => {
+                let left_ok = if found == 0u64 {
+                    true
+                } else {
+                    let prev = line.byte(found - 1u64)
+                    !is_ident_byte(prev) && prev != 46u8
+                }
+                if left_ok {
+                    return true
+                }
+                pos = found + 1u64
+            }
+            .Err(_) => return false,
+        }
+    }
+    false
+}
+
+pub fn is_placeholder_value(val: str) -> bool {
+    let v = val.trim()
+    if v.len() < 8u64 {
+        return true
+    }
+    v.contains("example")
+        || v.contains("EXAMPLE")
+        || v.contains("changeme")
+        || v.contains("CHANGEME")
+        || v.contains("placeholder")
+        || v.contains("PLACEHOLDER")
+        || v.contains("your_")
+        || v.contains("YOUR_")
+        || v.contains("your-")
+        || v.contains("YOUR-")
+        || v.contains("test_")
+        || v.contains("dummy")
+        || v.contains("fake")
+        || v.contains("xxxx")
+        || v.contains("XXXX")
+        || v.contains("<")
+        || v.contains(r"${")
+}
+
+pub fn extract_first_quoted(s: str) -> Option<str> {
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 34u8 || b == 39u8 {
+            let quote = b
+            let start = i + 1u64
+            let j = start
+            while j < n {
+                if s.byte(j) == quote {
+                    if s.is_char_boundary(start) && s.is_char_boundary(j) {
+                        return .Some(s[start..j].clone())
+                    }
+                    return .None
+                }
+                j += 1u64
+            }
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn line_col_of(line: str, needle: str) -> u64 {
+    match try line.find(needle) {
+        .Ok(idx) => idx + 1u64,
+        .Err(_) => 1u64,
+    }
+}

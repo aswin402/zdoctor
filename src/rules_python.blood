@@ -1,0 +1,394 @@
+namespace zdoctor.rules_python
+
+priv fn is_route_decorator_line(t: str) -> bool {
+    if !t.starts_with("@") {
+        return false
+    }
+    t.contains(".get(")
+        || t.contains(".post(")
+        || t.contains(".put(")
+        || t.contains(".delete(")
+        || t.contains(".patch(")
+        || t.contains(".options(")
+        || t.contains(".head(")
+}
+
+priv fn has_async_db_call(line: str) -> bool {
+    line.contains("db.execute(")
+        || line.contains("session.execute(")
+        || line.contains("db.scalars(")
+        || line.contains("session.scalars(")
+        || line.contains("db.commit(")
+        || line.contains("session.commit(")
+        || line.contains("db.flush(")
+        || line.contains("session.flush(")
+        || line.contains("db.refresh(")
+        || line.contains("session.refresh(")
+}
+
+priv fn has_blocking_io_call(line: str) -> bool {
+    line.contains("time.sleep(")
+        || line.contains("requests.get(")
+        || line.contains("requests.post(")
+        || line.contains("requests.put(")
+        || line.contains("requests.delete(")
+        || line.contains("requests.patch(")
+        || line.contains("urllib.request.urlopen(")
+        || line.contains("subprocess.run(")
+}
+
+pub fn check_file(sf: zdoctor.fs_walk.SourceFile, has_structlog: bool) -> Vec<zdoctor.model.Diagnostic> {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    let rel = sf.rel_path.clone()
+    if !rel.ends_with(".py") {
+        return diags
+    }
+    let is_test = zdoctor.rules_util.is_test_path(rel)
+    let lines = sf.lines
+    let total = lines.len()
+
+    let in_async_fn = false
+    let async_indent: u64 = 0u64
+    let in_loop = false
+    let loop_indent: u64 = 0u64
+    let in_pydantic_model = false
+    let model_indent: u64 = 0u64
+    let in_cors_block = false
+    let cors_wildcard = false
+    let cors_creds = false
+    let cors_start_line: u64 = 0u64
+
+    let pending_route = false
+    let pending_route_has_rm = false
+    let pending_route_line: u64 = 0u64
+
+    let i: u64 = 0u64
+    while i < total {
+        let line = lines[i].clone()
+        let line_no = i + 1u64
+        let t = line.trim()
+        let ind = zdoctor.rules_util.indent_width(line)
+
+        if t.is_empty() || t.starts_with("#") {
+            i += 1u64
+            continue
+        }
+
+        // Scope tracking by Python indentation
+        if in_async_fn && ind <= async_indent && !t.starts_with("@") {
+            in_async_fn = false
+        }
+        if in_loop && ind <= loop_indent {
+            in_loop = false
+        }
+        if in_pydantic_model && ind <= model_indent {
+            in_pydantic_model = false
+        }
+
+        if t.starts_with("async def ") {
+            in_async_fn = true
+            async_indent = ind
+        } else if t.starts_with("def ") {
+            in_async_fn = false
+        }
+
+        if t.starts_with("for ") || t.starts_with("async for ") || t.starts_with("while ") {
+            in_loop = true
+            loop_indent = ind
+        }
+
+        if t.starts_with("class ") && (t.contains("BaseModel") || t.contains("BaseSettings")) {
+            in_pydantic_model = true
+            model_indent = ind
+        }
+
+        // 1. CORS wildcard + credentials check (single or multi-line)
+        if t.contains("CORSMiddleware") {
+            in_cors_block = true
+            cors_wildcard = false
+            cors_creds = false
+            cors_start_line = line_no
+        }
+        if in_cors_block {
+            if t.contains("\"*\"") || t.contains("'*'") {
+                cors_wildcard = true
+            }
+            if t.contains("allow_credentials") && t.contains("True") {
+                cors_creds = true
+            }
+            if t.contains(")") && !t.contains("add_middleware(") {
+                if cors_wildcard && cors_creds && !zdoctor.rules_util.has_inline_disable(line, "fastapi/insecure-cors") {
+                    diags.push(zdoctor.model.make_diag(
+                        "fastapi/insecure-cors",
+                        "python",
+                        "security",
+                        "critical",
+                        rel,
+                        cors_start_line,
+                        1u64,
+                        "CORSMiddleware allows wildcard origin \"*\" with allow_credentials=True",
+                        "Specify explicit trusted origins instead of \"*\" when allow_credentials=True",
+                        "zdoctor",
+                        "CORSMiddleware",
+                    ))
+                }
+                in_cors_block = false
+            }
+        }
+
+        // 2. FastAPI route decorator rules: invalid-route-path + missing-response-model
+        if is_route_decorator_line(t) {
+            pending_route = true
+            pending_route_has_rm = t.contains("response_model=")
+            pending_route_line = line_no
+
+            if zdoctor.rules_util.extract_first_quoted(t) is .Some(route_path) {
+                if !zdoctor.rules_util.has_inline_disable(line, "fastapi/invalid-route-path") {
+                    if (!route_path.is_empty() && !route_path.starts_with("/")) || route_path.contains("//") {
+                        diags.push(zdoctor.model.make_diag(
+                            "fastapi/invalid-route-path",
+                            "python",
+                            "correctness",
+                            "warning",
+                            rel,
+                            line_no,
+                            1u64,
+                            "Route path \"$route_path\" is missing a leading slash or has duplicate slashes",
+                            "Normalize route path to start with a single leading `/`",
+                            "zdoctor",
+                            line,
+                        ))
+                    }
+                }
+            }
+        } else if pending_route && (t.starts_with("async def ") || t.starts_with("def ")) {
+            let has_return_type = t.contains("->") && !t.contains("-> None") && !t.contains("-> dict") && !t.contains("-> Any")
+            if !pending_route_has_rm && !has_return_type && !is_test {
+                if !zdoctor.rules_util.has_inline_disable(line, "fastapi/missing-response-model") {
+                    diags.push(zdoctor.model.make_diag(
+                        "fastapi/missing-response-model",
+                        "python",
+                        "security",
+                        "warning",
+                        rel,
+                        pending_route_line,
+                        1u64,
+                        "FastAPI route missing response_model or typed return schema",
+                        "Add response_model=YourSchema or a typed Pydantic return annotation to prevent leaking internal fields",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+            pending_route = false
+        }
+
+        // 3. Mutable default argument (= [] or = {})
+        if (t.starts_with("def ") || t.starts_with("async def ")) && !is_test {
+            if (t.contains("=[]") || t.contains("= []") || t.contains("={}") || t.contains("= {}"))
+                && !zdoctor.rules_util.has_inline_disable(line, "fastapi/mutable-default-arg")
+            {
+                diags.push(zdoctor.model.make_diag(
+                    "fastapi/mutable-default-arg",
+                    "python",
+                    "correctness",
+                    "critical",
+                    rel,
+                    line_no,
+                    1u64,
+                    "Mutable default argument ([] or {}) shared across calls/requests",
+                    "Use `= None` in signature and initialize a fresh list/dict inside the function",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 4. Bare/broad except swallowing errors
+        if (t == "except:" || t.starts_with("except Exception")) && i + 1u64 < total {
+            let next_t = lines[i + 1u64].trim()
+            if (next_t == "pass" || next_t == "...") && !is_test {
+                if !zdoctor.rules_util.has_inline_disable(line, "fastapi/bare-except-swallow") {
+                    diags.push(zdoctor.model.make_diag(
+                        "fastapi/bare-except-swallow",
+                        "python",
+                        "correctness",
+                        "warning",
+                        rel,
+                        line_no,
+                        1u64,
+                        "Exception caught and silently swallowed with pass/...",
+                        "Catch specific exceptions and log with context or re-raise",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+        }
+
+        // 5. Async-context rules (missing-await, sync-in-async-route, sqlalchemy sync query)
+        if in_async_fn && !is_test {
+            if has_async_db_call(t) && !t.contains("await ") && !t.starts_with("return ") {
+                if !zdoctor.rules_util.has_inline_disable(line, "fastapi/missing-await") {
+                    diags.push(zdoctor.model.make_diag(
+                        "fastapi/missing-await",
+                        "python",
+                        "correctness",
+                        "error",
+                        rel,
+                        line_no,
+                        1u64,
+                        "Async database call invoked without `await` — returns unexecuted coroutine",
+                        "Add `await` before the database call",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+            if has_blocking_io_call(t) {
+                if !zdoctor.rules_util.has_inline_disable(line, "fastapi/sync-in-async-route") {
+                    diags.push(zdoctor.model.make_diag(
+                        "fastapi/sync-in-async-route",
+                        "python",
+                        "performance",
+                        "error",
+                        rel,
+                        line_no,
+                        1u64,
+                        "Blocking synchronous I/O or sleep called inside `async def`",
+                        "Use async equivalent (asyncio.sleep / httpx.AsyncClient) or change endpoint to sync `def`",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+            if t.contains("db.query(") || t.contains("session.query(") {
+                if !zdoctor.rules_util.has_inline_disable(line, "sqlalchemy/sync-query-in-async") {
+                    diags.push(zdoctor.model.make_diag(
+                        "sqlalchemy/sync-query-in-async",
+                        "python",
+                        "performance",
+                        "error",
+                        rel,
+                        line_no,
+                        1u64,
+                        "Legacy synchronous SQLAlchemy 1.x `.query()` called inside async function",
+                        "Use SQLAlchemy 2.0 `await session.execute(select(...))`",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+        }
+
+        // 6. Database connection leak: engine.connect() without `with`
+        if !is_test && t.contains("engine.connect(") && !t.starts_with("with ") && !t.starts_with("async with ") {
+            if !zdoctor.rules_util.has_inline_disable(line, "database/connection-leak") {
+                diags.push(zdoctor.model.make_diag(
+                    "database/connection-leak",
+                    "python",
+                    "performance",
+                    "error",
+                    rel,
+                    line_no,
+                    1u64,
+                    "engine.connect() acquired outside a `with` / `async with` context manager",
+                    "Wrap connection acquisition in `async with engine.connect() as conn:`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 7. N+1 query inside loop
+        if !is_test && in_loop && (has_async_db_call(t) || t.contains("db.query(") || t.contains("session.query(")) {
+            if !zdoctor.rules_util.has_inline_disable(line, "database/n-plus-one-query") {
+                diags.push(zdoctor.model.make_diag(
+                    "database/n-plus-one-query",
+                    "python",
+                    "performance",
+                    "warning",
+                    rel,
+                    line_no,
+                    1u64,
+                    "Database query executed inside a loop (potential N+1 bottleneck)",
+                    "Preload relations with `selectinload()` / `joinedload()` or batch with `.in_(ids)`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 8. Pydantic v1 deprecated APIs
+        if !is_test {
+            if (t.starts_with("@validator(") || t.starts_with("@root_validator") || t.contains(".dict("))
+                && !t.contains("model_dump")
+                && !zdoctor.rules_util.has_inline_disable(line, "pydantic/v1-deprecated")
+            {
+                if t.starts_with("@validator(") || t.starts_with("@root_validator") || sf.content.contains("pydantic") {
+                    diags.push(zdoctor.model.make_diag(
+                        "pydantic/v1-deprecated",
+                        "python",
+                        "correctness",
+                        "warning",
+                        rel,
+                        line_no,
+                        1u64,
+                        "Deprecated Pydantic v1 API (@validator/@root_validator/.dict())",
+                        "Upgrade to Pydantic v2 @field_validator, @model_validator, or .model_dump()",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+        }
+
+        // 9. Pydantic plain secret field
+        if in_pydantic_model && !is_test && t.contains(": str") && !t.contains("SecretStr") {
+            let is_secret_field = t.starts_with("password:")
+                || t.starts_with("secret:")
+                || t.starts_with("token:")
+                || t.starts_with("api_key:")
+                || t.starts_with("access_token:")
+                || t.starts_with("refresh_token:")
+            if is_secret_field && !zdoctor.rules_util.has_inline_disable(line, "pydantic/plain-secret-field") {
+                diags.push(zdoctor.model.make_diag(
+                    "pydantic/plain-secret-field",
+                    "python",
+                    "security",
+                    "warning",
+                    rel,
+                    line_no,
+                    1u64,
+                    "Sensitive credential field typed as plain `str` in Pydantic model",
+                    "Use `pydantic.SecretStr` so values are masked in logs and repr()",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 10. print() when structlog is detected
+        if has_structlog && !is_test && zdoctor.rules_util.contains_call(t, "print") {
+            if !zdoctor.rules_util.has_inline_disable(line, "structlog/print-in-app") {
+                diags.push(zdoctor.model.make_diag(
+                    "structlog/print-in-app",
+                    "python",
+                    "style",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "print("),
+                    "Raw print() used in project configured with structlog",
+                    "Replace print() with structured logger.info(...) / logger.debug(...)",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        i += 1u64
+    }
+
+    diags
+}

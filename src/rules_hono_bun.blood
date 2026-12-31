@@ -1,0 +1,251 @@
+namespace zdoctor.rules_hono_bun
+
+priv fn is_js_ts_file(rel: str) -> bool {
+    rel.ends_with(".ts")
+        || rel.ends_with(".tsx")
+        || rel.ends_with(".js")
+        || rel.ends_with(".jsx")
+        || rel.ends_with(".mjs")
+        || rel.ends_with(".cjs")
+}
+
+pub fn check_file(
+    sf: zdoctor.fs_walk.SourceFile,
+    has_hono: bool,
+    has_bun: bool,
+    has_pino: bool,
+) -> Vec<zdoctor.model.Diagnostic> {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    let rel = sf.rel_path.clone()
+    let is_test = zdoctor.rules_util.is_test_path(rel)
+
+    // 1. CI workflow check for bun install without --frozen-lockfile
+    if has_bun && (rel.ends_with(".yml") || rel.ends_with(".yaml")) && rel.contains(".github/workflows") {
+        let line_no: u64 = 0u64
+        for line in sf.lines {
+            line_no += 1u64
+            let t = line.trim()
+            if t.starts_with("#") {
+                continue
+            }
+            if t.contains("bun install") && !t.contains("--frozen-lockfile") {
+                if !zdoctor.rules_util.has_inline_disable(line, "bun/unfrozen-ci-install") {
+                    diags.push(zdoctor.model.make_diag(
+                        "bun/unfrozen-ci-install",
+                        "bun",
+                        "security",
+                        "error",
+                        rel,
+                        line_no,
+                        zdoctor.rules_util.line_col_of(line, "bun install"),
+                        "CI workflow runs `bun install` without `--frozen-lockfile`",
+                        "Use `bun install --frozen-lockfile` to enforce deterministic lockfile installs",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+        }
+        return diags
+    }
+
+    // 2. tsconfig.json strict mode check
+    if (has_bun || has_hono) && (rel == "tsconfig.json" || rel.ends_with("/tsconfig.json")) {
+        if !sf.content.contains("\"strict\": true") && !sf.content.contains("\"strict\":true") {
+            diags.push(zdoctor.model.make_diag(
+                "bun/tsconfig-strict-missing",
+                "bun",
+                "types",
+                "warning",
+                rel,
+                1u64,
+                1u64,
+                "tsconfig.json does not enable `\"strict\": true`",
+                "Add `\"strict\": true` and `\"noUncheckedIndexedAccess\": true` under compilerOptions",
+                "zdoctor",
+                "tsconfig.json",
+            ))
+        }
+        return diags
+    }
+
+    if !is_js_ts_file(rel) || is_test {
+        return diags
+    }
+
+    let is_hono_file = sf.content.contains("from 'hono") || sf.content.contains("from \"hono") || sf.content.contains("new Hono")
+    let has_zvalidator = sf.content.contains("zValidator") || sf.content.contains("vValidator") || sf.content.contains("c.req.valid(")
+
+    // File-level Hono entrypoint checks (only on files creating root app via `new Hono` and exporting/serving)
+    if has_hono && sf.content.contains("new Hono") {
+        let is_entry = rel.ends_with("index.ts")
+            || rel.ends_with("server.ts")
+            || rel.ends_with("app.ts")
+            || rel.ends_with("main.ts")
+            || sf.content.contains("Bun.serve")
+            || sf.content.contains("export default app")
+        if is_entry {
+            if !sf.content.contains("secureHeaders") && !sf.content.contains("zdoctor-ignore: hono/missing-secure-headers") {
+                diags.push(zdoctor.model.make_diag(
+                    "hono/missing-secure-headers",
+                    "hono",
+                    "security",
+                    "warning",
+                    rel,
+                    1u64,
+                    1u64,
+                    "Hono entrypoint creates `new Hono()` without registering `secureHeaders()` middleware",
+                    "Import `secureHeaders` from `hono/secure-headers` and call `app.use(secureHeaders())`",
+                    "zdoctor",
+                    "new Hono",
+                ))
+            }
+            if !sf.content.contains(".onError(") && !sf.content.contains("zdoctor-ignore: hono/missing-error-handler") {
+                diags.push(zdoctor.model.make_diag(
+                    "hono/missing-error-handler",
+                    "hono",
+                    "correctness",
+                    "warning",
+                    rel,
+                    1u64,
+                    1u64,
+                    "Hono entrypoint does not register a global `.onError(...)` handler",
+                    "Add `app.onError((err, c) => ...)` to return structured JSON errors safely",
+                    "zdoctor",
+                    "new Hono",
+                ))
+            }
+        }
+    }
+
+    let in_cors = false
+    let cors_wildcard = false
+    let cors_creds = false
+    let cors_line: u64 = 0u64
+
+    let line_no: u64 = 0u64
+    for line in sf.lines {
+        line_no += 1u64
+        if zdoctor.rules_util.is_comment_line(line, false) {
+            continue
+        }
+        let t = line.trim()
+
+        // 3. Hono unvalidated c.req.json()
+        if has_hono && t.contains("c.req.json(") && !has_zvalidator {
+            if !zdoctor.rules_util.has_inline_disable(line, "hono/unvalidated-req-json") {
+                diags.push(zdoctor.model.make_diag(
+                    "hono/unvalidated-req-json",
+                    "hono",
+                    "security",
+                    "error",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "c.req.json"),
+                    "Raw `c.req.json()` read without schema validation middleware",
+                    "Use `zValidator(\"json\", schema)` and read validated data via `c.req.valid(\"json\")`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 4. Hono wildcard CORS + credentials
+        if has_hono && t.contains("cors(") {
+            in_cors = true
+            cors_wildcard = false
+            cors_creds = false
+            cors_line = line_no
+        }
+        if in_cors {
+            if t.contains("\"*\"") || t.contains("'*'") {
+                cors_wildcard = true
+            }
+            if t.contains("credentials") && t.contains("true") {
+                cors_creds = true
+            }
+            if t.contains(")") {
+                if cors_wildcard && cors_creds && !zdoctor.rules_util.has_inline_disable(line, "hono/wildcard-cors-credentials") {
+                    diags.push(zdoctor.model.make_diag(
+                        "hono/wildcard-cors-credentials",
+                        "hono",
+                        "security",
+                        "critical",
+                        rel,
+                        cors_line,
+                        1u64,
+                        "Hono `cors()` configured with wildcard origin `*` and `credentials: true`",
+                        "Restrict `origin` to an explicit list of trusted origins",
+                        "zdoctor",
+                        "cors",
+                    ))
+                }
+                in_cors = false
+            }
+        }
+
+        // 5. Hono console.log when Pino is installed
+        if has_hono && has_pino && is_hono_file && t.contains("console.log(") {
+            if !zdoctor.rules_util.has_inline_disable(line, "hono/console-log-in-handler") {
+                diags.push(zdoctor.model.make_diag(
+                    "hono/console-log-in-handler",
+                    "hono",
+                    "style",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "console.log"),
+                    "console.log() used in Hono handler despite Pino structured logger",
+                    "Use your Pino logger instance (e.g., `logger.info({ ... }, \"msg\")`)",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 6. Bun synchronous blocking fs/exec calls in server code
+        if has_bun {
+            let has_sync = t.contains("readFileSync(")
+                || t.contains("writeFileSync(")
+                || t.contains("appendFileSync(")
+                || t.contains("execSync(")
+                || t.contains("spawnSync(")
+            if has_sync && !zdoctor.rules_util.has_inline_disable(line, "bun/sync-fs-in-server") {
+                diags.push(zdoctor.model.make_diag(
+                    "bun/sync-fs-in-server",
+                    "bun",
+                    "performance",
+                    "error",
+                    rel,
+                    line_no,
+                    1u64,
+                    "Synchronous blocking fs/exec API called in Bun runtime",
+                    "Use non-blocking `Bun.file()`, `Bun.write()`, or `Bun.spawn()`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+
+            // 7. bcrypt import instead of Bun.password
+            if (t.contains("from \"bcrypt\"") || t.contains("from 'bcrypt'") || t.contains("from \"bcryptjs\"") || t.contains("from 'bcryptjs'")) {
+                if !zdoctor.rules_util.has_inline_disable(line, "bun/bcrypt-instead-of-native") {
+                    diags.push(zdoctor.model.make_diag(
+                        "bun/bcrypt-instead-of-native",
+                        "bun",
+                        "performance",
+                        "warning",
+                        rel,
+                        line_no,
+                        1u64,
+                        "External bcrypt/bcryptjs imported when Bun provides native `Bun.password`",
+                        "Replace with `await Bun.password.hash(...)` and `await Bun.password.verify(...)`",
+                        "zdoctor",
+                        line,
+                    ))
+                }
+            }
+        }
+    }
+
+    diags
+}

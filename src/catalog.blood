@@ -1,0 +1,595 @@
+namespace zdoctor.catalog
+
+priv fn rule(
+    id: str,
+    stack: str,
+    category: str,
+    severity: str,
+    title: str,
+    why: str,
+    fix: str,
+    bad_example: str,
+    good_example: str,
+) -> zdoctor.model.RuleMeta {
+    zdoctor.model.RuleMeta {
+        id: id.clone(),
+        stack: stack.clone(),
+        category: category.clone(),
+        severity: severity.clone(),
+        title: title.clone(),
+        why: why.clone(),
+        fix: fix.clone(),
+        bad_example: bad_example.clone(),
+        good_example: good_example.clone(),
+    }
+}
+
+pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
+    let out: Vec<zdoctor.model.RuleMeta> = []
+
+    // --- Universal (6) ---
+    out.push(rule(
+        "universal/hardcoded-secret",
+        "universal",
+        "security",
+        "critical",
+        "Hardcoded secret or API token in source code",
+        "Credentials committed to source leak into git history, build logs, and client bundles.",
+        "Load the secret from an environment variable or secret manager (e.g. process.env, os.getenv, std::env::var).",
+        "const SECRET_KEY = \"sk_live_99a8b7c6d5e4f3\"",
+        "const SECRET_KEY = process.env.SECRET_KEY ?? \"\"",
+    ))
+    out.push(rule(
+        "universal/private-key-material",
+        "universal",
+        "security",
+        "critical",
+        "PEM private key block embedded in repository",
+        "Private keys in source allow immediate impersonation or decryption if the repo is exposed.",
+        "Remove the key from source, rotate it immediately, and mount it via runtime secrets.",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "Read key material from a mounted secret file or KMS at runtime.",
+    ))
+    out.push(rule(
+        "universal/env-file-present",
+        "universal",
+        "security",
+        "error",
+        "Unignored .env file containing secret values",
+        "A real .env file inside a scanned tree risks accidental commit of live credentials.",
+        "Ensure .env is listed in .gitignore and commit only .env.example with placeholders.",
+        ".env -> DATABASE_URL=postgres://user:pass@prod/db",
+        ".env.example -> DATABASE_URL=postgres://user:changeme@localhost/db",
+    ))
+    out.push(rule(
+        "universal/large-source-file",
+        "universal",
+        "architecture",
+        "warning",
+        "Oversized source file (> 800 lines)",
+        "Monolithic files bloat AI agent context windows, raise merge conflict risk, and hide coupling.",
+        "Split cohesive responsibilities into smaller focused modules.",
+        "src/app.ts (1,240 lines)",
+        "Split into src/routes/, src/services/, src/schemas/",
+    ))
+    out.push(rule(
+        "universal/fixme-hack-debt",
+        "universal",
+        "style",
+        "info",
+        "Unresolved FIXME or HACK marker",
+        "FIXME and HACK markers indicate known broken workarounds left behind in production code.",
+        "Resolve the underlying issue or track it in an issue tracker with a concrete removal plan.",
+        "// FIXME: race condition under load",
+        "Fix the synchronization bug and remove the FIXME comment.",
+    ))
+    out.push(rule(
+        "universal/zpkg-missing-zdocs",
+        "universal",
+        "architecture",
+        "warning",
+        "zpkg project missing zdocs/ knowledge directory",
+        "Projects managed with zpkg expect zdocs/ so AI agents and developers share architecture invariants.",
+        "Run `zpkg docs sync` or restore zdocs/INDEX.md.",
+        "zpkg.json present without zdocs/",
+        "zpkg.json paired with zdocs/INDEX.md",
+    ))
+
+    // --- Python / FastAPI (13) ---
+    out.push(rule(
+        "fastapi/missing-await",
+        "python",
+        "correctness",
+        "error",
+        "Unawaited async database or I/O call",
+        "Calling async SQLAlchemy/session operations without await returns a coroutine object instead of executing.",
+        "Prefix the call with `await` inside an `async def` function.",
+        "result = db.execute(select(User))",
+        "result = await db.execute(select(User))",
+    ))
+    out.push(rule(
+        "fastapi/sync-in-async-route",
+        "python",
+        "performance",
+        "error",
+        "Blocking synchronous call inside async function",
+        "time.sleep() or synchronous requests.* inside async def freezes the entire ASGI event loop.",
+        "Use asyncio.sleep() or httpx.AsyncClient, or declare a sync `def` endpoint so FastAPI uses a threadpool.",
+        "async def handler(): time.sleep(2)",
+        "async def handler(): await asyncio.sleep(2)",
+    ))
+    out.push(rule(
+        "fastapi/insecure-cors",
+        "python",
+        "security",
+        "critical",
+        "Wildcard CORS origin combined with allow_credentials=True",
+        "Wildcard origins with credentials violate CORS security boundaries and expose authenticated sessions.",
+        "Replace allow_origins=[\"*\"] with an explicit list of trusted frontend origins.",
+        "CORSMiddleware, allow_origins=[\"*\"], allow_credentials=True",
+        "CORSMiddleware, allow_origins=[\"https://app.example.com\"], allow_credentials=True",
+    ))
+    out.push(rule(
+        "fastapi/mutable-default-arg",
+        "python",
+        "correctness",
+        "critical",
+        "Mutable default argument in function signature",
+        "Python evaluates default [] or {} once at import time, leaking state across concurrent requests.",
+        "Default to None and allocate a fresh list/dict inside the function body.",
+        "async def get_items(tags: list = []):",
+        "async def get_items(tags: list | None = None): tags = tags or []",
+    ))
+    out.push(rule(
+        "fastapi/bare-except-swallow",
+        "python",
+        "correctness",
+        "warning",
+        "Silent exception swallowing in bare/broad except block",
+        "Swallowing exceptions with `pass` or `...` hides production failures and corrupts control flow.",
+        "Catch a specific exception type and log or re-raise an HTTPException.",
+        "except Exception:\n    pass",
+        "except PaymentError as exc:\n    logger.exception(\"failed\")\n    raise",
+    ))
+    out.push(rule(
+        "fastapi/missing-response-model",
+        "python",
+        "security",
+        "warning",
+        "FastAPI route missing response_model or return type",
+        "Returning raw ORM objects without response_model can leak password hashes or internal columns.",
+        "Specify response_model=UserPublic or an explicit Pydantic return type annotation.",
+        "@router.get(\"/users/{id}\")\nasync def get_user(id: int):",
+        "@router.get(\"/users/{id}\", response_model=UserPublic)\nasync def get_user(id: int) -> UserPublic:",
+    ))
+    out.push(rule(
+        "fastapi/invalid-route-path",
+        "python",
+        "correctness",
+        "warning",
+        "Malformed FastAPI route path (missing leading / or duplicate //)",
+        "Non-normalized Starlette route paths cause 307 redirects or 404 mismatches.",
+        "Start every route path with a single leading slash `/`.",
+        "@app.get(\"users\")",
+        "@app.get(\"/users\")",
+    ))
+    out.push(rule(
+        "sqlalchemy/sync-query-in-async",
+        "python",
+        "performance",
+        "error",
+        "Legacy synchronous SQLAlchemy 1.x db.query() inside async function",
+        "Synchronous ORM queries block the asyncio event loop under load.",
+        "Use SQLAlchemy 2.0 `await session.execute(select(...))`.",
+        "users = db.query(User).all()",
+        "users = (await session.scalars(select(User))).all()",
+    ))
+    out.push(rule(
+        "database/connection-leak",
+        "python",
+        "performance",
+        "error",
+        "Database connection acquired without context manager",
+        "Opening engine.connect() without `async with` / `with` leaks pool connections on exceptions.",
+        "Always manage connections via `async with engine.connect() as conn:`.",
+        "conn = await engine.connect()",
+        "async with engine.connect() as conn:",
+    ))
+    out.push(rule(
+        "database/n-plus-one-query",
+        "python",
+        "performance",
+        "warning",
+        "Database query executed inside a loop (N+1 risk)",
+        "Per-iteration queries multiply DB round-trips linearly with result size.",
+        "Batch fetch with `IN` clauses, joins, or SQLAlchemy `selectinload(...)`.",
+        "for u in users:\n    await db.execute(select(Order)...)",
+        "await db.scalars(select(User).options(selectinload(User.orders)))",
+    ))
+    out.push(rule(
+        "pydantic/v1-deprecated",
+        "python",
+        "correctness",
+        "warning",
+        "Deprecated Pydantic v1 API (@validator, @root_validator, .dict())",
+        "Pydantic v1 APIs are deprecated and removed in v3; they also bypass Rust pydantic-core speedups.",
+        "Migrate to @field_validator, @model_validator, and .model_dump().",
+        "@validator(\"email\") / model.dict()",
+        "@field_validator(\"email\") / model.model_dump()",
+    ))
+    out.push(rule(
+        "pydantic/plain-secret-field",
+        "python",
+        "security",
+        "warning",
+        "Sensitive credential typed as plain `str` in Pydantic model",
+        "Plain `str` fields appear verbatim in logs, repr(), and validation dumps.",
+        "Type sensitive fields with `pydantic.SecretStr`.",
+        "class Auth(BaseModel):\n    password: str",
+        "class Auth(BaseModel):\n    password: SecretStr",
+    ))
+    out.push(rule(
+        "structlog/print-in-app",
+        "python",
+        "style",
+        "warning",
+        "Raw print() call in application using structlog",
+        "Unstructured stdout prints bypass JSON formatting, log levels, and request trace IDs.",
+        "Use `logger.info(...)` / `logger.warning(...)` from structlog.",
+        "print(f\"User {uid} logged in\")",
+        "logger.info(\"user_logged_in\", user_id=uid)",
+    ))
+
+    // --- Hono + Bun (9) ---
+    out.push(rule(
+        "hono/unvalidated-req-json",
+        "hono",
+        "security",
+        "error",
+        "Unvalidated c.req.json() input in Hono handler",
+        "Reading raw JSON without schema validation breaks end-to-end RPC typing and opens injection bugs.",
+        "Attach `zValidator(\"json\", schema)` middleware and read `c.req.valid(\"json\")`.",
+        "app.post(\"/users\", async (c) => { const body = await c.req.json() })",
+        "app.post(\"/users\", zValidator(\"json\", UserSchema), (c) => { const body = c.req.valid(\"json\") })",
+    ))
+    out.push(rule(
+        "hono/wildcard-cors-credentials",
+        "hono",
+        "security",
+        "critical",
+        "Hono cors() with wildcard origin and credentials: true",
+        "Combining `origin: \"*\"` with `credentials: true` violates CORS security guarantees.",
+        "Configure an explicit allowlist of trusted origins in `cors({ origin: [...] })`.",
+        "app.use(\"*\", cors({ origin: \"*\", credentials: true }))",
+        "app.use(\"*\", cors({ origin: [\"https://app.example.com\"], credentials: true }))",
+    ))
+    out.push(rule(
+        "hono/missing-secure-headers",
+        "hono",
+        "security",
+        "warning",
+        "Hono app entrypoint missing secureHeaders() middleware",
+        "Omitting security headers leaves APIs without CSP, HSTS, X-Content-Type-Options, and X-Frame-Options.",
+        "Register `app.use(secureHeaders())` from `hono/secure-headers` on your root Hono instance.",
+        "const app = new Hono()",
+        "import { secureHeaders } from \"hono/secure-headers\"; app.use(secureHeaders())",
+    ))
+    out.push(rule(
+        "hono/missing-error-handler",
+        "hono",
+        "correctness",
+        "warning",
+        "Hono app entrypoint missing .onError() global handler",
+        "Without `.onError(...)`, uncaught errors return plain text 500s instead of structured JSON responses.",
+        "Add `app.onError((err, c) => ...)` returning a safe structured error payload.",
+        "const app = new Hono(); app.get(...)",
+        "app.onError((err, c) => c.json({ error: \"Internal Server Error\" }, 500))",
+    ))
+    out.push(rule(
+        "hono/console-log-in-handler",
+        "hono",
+        "style",
+        "warning",
+        "console.log() used in Hono project with structured logger",
+        "console.log bypasses Pino JSON log pipelines and request correlation fields.",
+        "Replace console.log with your structured logger instance.",
+        "console.log(\"created user\", id)",
+        "logger.info({ userId: id }, \"created user\")",
+    ))
+    out.push(rule(
+        "bun/sync-fs-in-server",
+        "bun",
+        "performance",
+        "error",
+        "Synchronous fs/process call blocking Bun event loop",
+        "readFileSync/writeFileSync/execSync stall all concurrent requests on the single JS thread.",
+        "Use `await Bun.file(path).text()`, `await Bun.write(...)`, or `Bun.spawn(...)`.",
+        "const data = fs.readFileSync(\"config.json\", \"utf8\")",
+        "const data = await Bun.file(\"config.json\").text()",
+    ))
+    out.push(rule(
+        "bun/bcrypt-instead-of-native",
+        "bun",
+        "performance",
+        "warning",
+        "External bcrypt package imported in Bun project",
+        "Native C++/JS bcrypt packages add build fragility and overhead when Bun includes native Argon2/bcrypt.",
+        "Use `await Bun.password.hash(pw)` and `await Bun.password.verify(pw, hash)`.",
+        "import bcrypt from \"bcrypt\"",
+        "const hash = await Bun.password.hash(password)",
+    ))
+    out.push(rule(
+        "bun/unfrozen-ci-install",
+        "bun",
+        "security",
+        "error",
+        "CI workflow runs `bun install` without --frozen-lockfile",
+        "Unfrozen installs in CI allow unexpected supply-chain dependency mutations.",
+        "Use `bun install --frozen-lockfile` in GitHub Actions / CI workflows.",
+        "run: bun install",
+        "run: bun install --frozen-lockfile",
+    ))
+    out.push(rule(
+        "bun/tsconfig-strict-missing",
+        "bun",
+        "types",
+        "warning",
+        "tsconfig.json missing \"strict\": true",
+        "Without strict mode, TypeScript silently permits implicit any and null dereference bugs.",
+        "Enable `\"strict\": true` under `compilerOptions` in tsconfig.json.",
+        "\"compilerOptions\": { \"target\": \"ESNext\" }",
+        "\"compilerOptions\": { \"strict\": true, \"noUncheckedIndexedAccess\": true }",
+    ))
+
+    // --- React (7) ---
+    out.push(rule(
+        "react/dangerously-set-inner-html",
+        "react",
+        "security",
+        "critical",
+        "dangerouslySetInnerHTML XSS injection surface",
+        "Injecting raw HTML directly into the DOM enables cross-site scripting if any input is untrusted.",
+        "Render structured JSX instead, or sanitize strictly with DOMPurify and suppress with // zdoctor-ignore.",
+        "<div dangerouslySetInnerHTML={{ __html: userBio }} />",
+        "<div>{userBio}</div>",
+    ))
+    out.push(rule(
+        "react/array-index-key",
+        "react",
+        "performance",
+        "error",
+        "Array index used as React list key",
+        "Index keys corrupt component state and trigger unnecessary DOM re-mounts whenever items reorder or filter.",
+        "Use a stable unique identifier from the item (e.g., `key={item.id}`).",
+        "items.map((item, index) => <Row key={index} item={item} />)",
+        "items.map((item) => <Row key={item.id} item={item} />)",
+    ))
+    out.push(rule(
+        "react/fetch-in-use-effect",
+        "react",
+        "architecture",
+        "warning",
+        "Direct fetch() inside useEffect",
+        "Raw fetch inside useEffect suffers from race conditions, missing abort signals, and no caching.",
+        "Use TanStack Query, Server Components, or an AbortController-managed loader.",
+        "useEffect(() => { fetch(\"/api/users\").then(...) }, [])",
+        "const { data } = useQuery({ queryKey: [\"users\"], queryFn: fetchUsers })",
+    ))
+    out.push(rule(
+        "react/target-blank-noopener",
+        "react",
+        "security",
+        "error",
+        "External target=\"_blank\" link missing rel=\"noopener noreferrer\"",
+        "Links opening new tabs without noopener expose window.opener to reverse tabnabbing in older browsers.",
+        "Add `rel=\"noopener noreferrer\"` alongside `target=\"_blank\"`.",
+        "<a href={url} target=\"_blank\">Open</a>",
+        "<a href={url} target=\"_blank\" rel=\"noopener noreferrer\">Open</a>",
+    ))
+    out.push(rule(
+        "react/console-in-component",
+        "react",
+        "style",
+        "warning",
+        "Stray console.log() inside React component",
+        "Debug console logs execute on every render and clutter browser dev tools in production.",
+        "Remove the console.log or guard behind a dev telemetry utility.",
+        "console.log(\"rendered\", props)",
+        "Remove debug console.log calls before committing.",
+    ))
+    out.push(rule(
+        "react/nextjs-img-tag",
+        "react",
+        "performance",
+        "warning",
+        "Raw <img> element in Next.js project",
+        "Plain <img> tags skip automatic WebP/AVIF optimization, lazy loading, and CLS prevention.",
+        "Use `Image` from `next/image` with explicit width/height or fill.",
+        "<img src=\"/hero.png\" alt=\"Hero\" />",
+        "<Image src=\"/hero.png\" alt=\"Hero\" width={1200} height={630} />",
+    ))
+    out.push(rule(
+        "react/effect-missing-cleanup",
+        "react",
+        "performance",
+        "error",
+        "Event listener or timer in useEffect without cleanup return",
+        "Subscribing to addEventListener/setInterval inside useEffect without returning a cleanup leaks memory on unmount.",
+        "Return a cleanup function that removes the listener or clears the interval.",
+        "useEffect(() => { window.addEventListener(\"resize\", fn) }, [])",
+        "useEffect(() => { window.addEventListener(\"resize\", fn); return () => window.removeEventListener(\"resize\", fn) }, [])",
+    ))
+
+    // --- Flutter / Dart (7) ---
+    out.push(rule(
+        "flutter/print-in-production",
+        "flutter",
+        "style",
+        "warning",
+        "print() call in Flutter lib/ production code",
+        "print() outputs in release builds, truncates long lines on Android, and leaks internal data to system logs.",
+        "Use `debugPrint()`, `dart:developer` `log()`, or a structured logger.",
+        r#"print("token: $token");"#,
+        "debugPrint(\"auth completed\");",
+    ))
+    out.push(rule(
+        "flutter/setstate-after-async",
+        "flutter",
+        "correctness",
+        "error",
+        "setState() called after await without checking mounted",
+        "Calling setState() after an async gap throws a runtime exception if the widget was disposed mid-flight.",
+        "Guard with `if (!mounted) return;` immediately before calling `setState()`.",
+        "await load(); setState(() => ready = true);",
+        "await load(); if (!mounted) return; setState(() => ready = true);",
+    ))
+    out.push(rule(
+        "flutter/build-context-across-async",
+        "flutter",
+        "correctness",
+        "error",
+        "BuildContext used after await without context.mounted guard",
+        "Using Navigator/ScaffoldMessenger/Theme with a stale BuildContext after an async gap crashes if unmounted.",
+        "Check `if (!context.mounted) return;` after `await` before using `context`.",
+        "await submit(); Navigator.of(context).pop();",
+        "await submit(); if (!context.mounted) return; Navigator.of(context).pop();",
+    ))
+    out.push(rule(
+        "flutter/controller-missing-dispose",
+        "flutter",
+        "performance",
+        "error",
+        "Flutter controller or FocusNode created without dispose()",
+        "TextEditingController, AnimationController, ScrollController, and FocusNode hold native/ticker resources that leak if undisposed.",
+        "Override `void dispose()` and call `.dispose()` on every controller before `super.dispose()`.",
+        "final _ctrl = TextEditingController(); // no dispose()",
+        "@override void dispose() { _ctrl.dispose(); super.dispose(); }",
+    ))
+    out.push(rule(
+        "flutter/dynamic-type-abuse",
+        "flutter",
+        "types",
+        "warning",
+        "Explicit `dynamic` type disables Dart sound type checking",
+        "Using `dynamic` bypasses compile-time safety and invites NoSuchMethodError crashes at runtime.",
+        "Use `Object?`, generics, or typed model classes instead of `dynamic`.",
+        "dynamic parseUser(dynamic data) { ... }",
+        "User parseUser(Map<String, Object?> data) { ... }",
+    ))
+    out.push(rule(
+        "flutter/pubspec-any-version",
+        "flutter",
+        "dependencies",
+        "error",
+        "Unconstrained `any` dependency version in pubspec.yaml",
+        "Specifying `any` allows breaking major upgrades to silently enter builds.",
+        "Pin to a caret SemVer constraint (e.g., `dio: ^5.7.0`).",
+        "dio: any",
+        "dio: ^5.7.0",
+    ))
+    out.push(rule(
+        "flutter/missing-analysis-options",
+        "flutter",
+        "architecture",
+        "warning",
+        "Flutter project missing analysis_options.yaml",
+        "Without analysis_options.yaml, `dart analyze` skips flutter_lints and strict type checks.",
+        "Add `analysis_options.yaml` including `package:flutter_lints/flutter.yaml`.",
+        "pubspec.yaml without analysis_options.yaml",
+        "analysis_options.yaml -> include: package:flutter_lints/flutter.yaml",
+    ))
+
+    // --- Rust (6) ---
+    out.push(rule(
+        "rust/unwrap-in-prod",
+        "rust",
+        "correctness",
+        "warning",
+        ".unwrap() called in non-test Rust source",
+        "Calling .unwrap() in production code panics and crashes the binary on unexpected None/Err inputs.",
+        "Propagate with `?`, handle with `match`/`if let`, or document invariants with `.expect(\"...\")`.",
+        "let cfg = load_config().unwrap();",
+        "let cfg = load_config()?;",
+    ))
+    out.push(rule(
+        "rust/unsafe-block-undocumented",
+        "rust",
+        "security",
+        "error",
+        "unsafe block missing // SAFETY: invariant comment",
+        "Undocumented unsafe blocks make soundness reviews and audits impossible.",
+        "Add a `// SAFETY: ...` comment immediately above or on the `unsafe {` block explaining why invariants hold.",
+        "unsafe { *ptr = 42; }",
+        "// SAFETY: ptr is non-null, aligned, and uniquely owned for this scope.\nunsafe { *ptr = 42; }",
+    ))
+    out.push(rule(
+        "rust/blocking-in-async",
+        "rust",
+        "performance",
+        "error",
+        "Blocking std::thread::sleep or std::fs inside async fn",
+        "Blocking syscalls inside Tokio/async tasks starve worker threads and stall unrelated futures.",
+        "Use `tokio::time::sleep`, `tokio::fs`, or wrap blocking work in `tokio::task::spawn_blocking`.",
+        "async fn work() { std::thread::sleep(Duration::from_secs(1)); }",
+        "async fn work() { tokio::time::sleep(Duration::from_secs(1)).await; }",
+    ))
+    out.push(rule(
+        "rust/dbg-macro-leftover",
+        "rust",
+        "style",
+        "warning",
+        "Debug dbg!() macro left in production Rust source",
+        "dbg!() prints internal expressions to stderr and evaluates unconditionally in release builds.",
+        "Remove dbg!() or replace with structured `tracing::debug!(...)`.",
+        "dbg!(&user);",
+        "tracing::debug!(?user, \"loaded user\");",
+    ))
+    out.push(rule(
+        "rust/panic-todo-in-prod",
+        "rust",
+        "correctness",
+        "error",
+        "todo!() or unimplemented!() macro in non-test Rust code",
+        "Unimplemented placeholders abort the process at runtime whenever that code path is reached.",
+        "Complete the implementation or return a typed Error variant.",
+        "todo!(\"handle retry\")",
+        "return Err(AppError::UnsupportedRetry)",
+    ))
+    out.push(rule(
+        "rust/wildcard-dep-version",
+        "rust",
+        "dependencies",
+        "error",
+        "Wildcard `*` dependency version in Cargo.toml",
+        "Wildcard versions prevent reproducible builds and are rejected by crates.io publishing.",
+        "Specify an explicit SemVer range (e.g., `serde = \"1.0\"`).",
+        "serde = \"*\"",
+        "serde = \"1.0\"",
+    ))
+
+    out
+}
+
+pub fn find_rule(rule_id: str) -> Option<zdoctor.model.RuleMeta> {
+    let rules = all_rules()
+    for r in move rules {
+        if r.id == rule_id {
+            return .Some(move r)
+        }
+    }
+    .None
+}
+
+pub fn rules_for_stack(stack: str) -> Vec<zdoctor.model.RuleMeta> {
+    let rules = all_rules()
+    if stack.is_empty() || stack == "all" {
+        return rules
+    }
+    let out: Vec<zdoctor.model.RuleMeta> = []
+    for r in move rules {
+        if r.stack == stack {
+            out.push(move r)
+        }
+    }
+    out
+}

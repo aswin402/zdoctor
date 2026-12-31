@@ -1,0 +1,149 @@
+{
+  "schema_version": 1,
+  "project": {
+    "name": "zdoctor"
+  },
+  "applied": [
+    {
+      "id": "blood-cli",
+      "kind": "project",
+      "source": "https://github.com/aswin402/zpkg-stacks.git//stacks/blood-cli",
+      "tap": "official",
+      "ref": "main",
+      "rev": "3e058a87f0757ff4bb59de3d1917476a19c7ec4b",
+      "subdir": "stacks/blood-cli",
+      "stack_version": "0.1.0",
+      "base_snapshot": "blake3:d5328a00c003d8fdf8f2f5270de9a11ae50ccb5f65caab93b1b3bd37e99a4340",
+      "answers": {
+        "project_name": "zdoctor"
+      },
+      "layers": [
+        {
+          "id": "git-hygiene",
+          "source": "https://github.com/aswin402/zpkg-stacks.git//layers/git-hygiene",
+          "ref": "main",
+          "rev": "3e058a87f0757ff4bb59de3d1917476a19c7ec4b",
+          "stack_version": "0.1.0",
+          "answers": {
+            "author": "Project Maintainers",
+            "license": "MIT"
+          }
+        }
+      ],
+      "files": {
+        ".editorconfig": {
+          "hash": "blake3:9315e7e6cf4e192364520304398a55d70a021e2da2c45b2774e97b3f7d76245f",
+          "mode": "replace"
+        },
+        ".gitignore": {
+          "hash": "blake3:782e258723ff03b9b7e341736de19df6549d249dce27352aa89218346b798a7b",
+          "mode": "replace"
+        },
+        "LICENSE": {
+          "hash": "blake3:7fc4f55903c2d9ed003a7029b2c07646ca6a7312dc53bde8c02a2dfcc689f11a",
+          "mode": "replace"
+        },
+        "zdocs/conventions/git.md": {
+          "hash": "blake3:604f2bff3e378b297db4ad6f4793af29fa3c6d976ee490b429ba47ab00ffa99b",
+          "mode": "replace"
+        },
+        "README.md": {
+          "hash": "blake3:ac2c0448db2e8caa44212a67872ee05bfa27414ad539d8de6db7053f6b393dac",
+          "mode": "replace"
+        },
+        "package.blood": {
+          "hash": "blake3:e9b8afa3c7edb49e4a5bd0962801637f393d31bc1993c7cdeff941c047a0208f",
+          "mode": "replace"
+        },
+        "src/cli.blood": {
+          "hash": "blake3:61a3afccb65dcedc2ab6f65706184365292dca5a58792211373e09fd621987ac",
+          "mode": "replace"
+        },
+        "src/cli_tests.blood": {
+          "hash": "blake3:8ad577ea876e5f2ae334035cc15e27a248b36201ea10a61430d4f073228763c9",
+          "mode": "replace"
+        },
+        "src/main.blood": {
+          "hash": "blake3:1512c05f3d49920bbc9ee36c6c34b21b4e2e88c8b1d12472dc00dec8e9153ac6",
+          "mode": "replace"
+        },
+        "zdocs/architecture.md": {
+          "hash": "blake3:ce1ef9684ad0ca5b5a826ffae62dfd23662f443b8e51161acb863cf2dec0ae7c",
+          "mode": "replace"
+        },
+        "zdocs/conventions.md": {
+          "hash": "blake3:3f4b6565f8e6002ccaa2c1b4f27e251f95760f3bb50e0b063e199392a2072166",
+          "mode": "replace"
+        },
+        "zdocs/packages.md": {
+          "hash": "blake3:62281ab4d7078de36c3ed7a6122dc9958f09cabe9b30f1905d2bbb953a0e9746",
+          "mode": "replace"
+        }
+      },
+      "context": {
+        "summary": "zdoctor — Native Blood v0.0.24 CLI application",
+        "paths": {
+          "manifest": "package.blood",
+          "entry": "src/main.blood",
+          "cli": "src/cli.blood",
+          "tests": "src/cli_tests.blood"
+        },
+        "commands": {
+          "test": "blood test",
+          "check": "blood check",
+          "lint": "blood lint",
+          "build": "blood build zdoctor.main -o ./zdoctor"
+        },
+        "packages": {
+          "std.sys.Host": "Capability-scoped filesystem, stdio, env, and process access"
+        },
+        "notes": [
+          "Never commit .env files or real secrets — commit .env.example with placeholders only",
+          "Follow .editorconfig formatting rules (UTF-8, LF line endings, final newline)",
+          "Keep business logic parameterized over std.sys.Fs/Stdio so tests run offline with MemFs and Stdio.Capture",
+          "Pass blood test && blood check && blood lint before committing"
+        ]
+      },
+      "docs_topics": [
+        {
+          "path": "conventions/git.md",
+          "title": "Git & Secrets Hygiene",
+          "summary": "Ignored files, editor settings, and environment secret rules",
+          "tags": [
+            "git",
+            "hygiene",
+            "security"
+          ]
+        },
+        {
+          "path": "architecture.md",
+          "title": "Blood CLI Architecture",
+          "summary": "Effect-scoped Host capabilities, pure command logic, and offline Stdio.Capture + MemFs tests",
+          "tags": [
+            "architecture",
+            "blood",
+            "cli"
+          ]
+        },
+        {
+          "path": "conventions.md",
+          "title": "Blood v0.0.24 Conventions",
+          "summary": "Explicit pub/priv visibility, typed fails rows, zero-RC ownership, and blood check/lint gates",
+          "tags": [
+            "conventions",
+            "blood"
+          ]
+        },
+        {
+          "path": "packages.md",
+          "title": "Blood Stdlib & Packages",
+          "summary": "Using std.sys.Host, std.bytes.Bytes, std.json, and official pkg/* packages instead of reimplementing",
+          "tags": [
+            "packages",
+            "blood"
+          ]
+        }
+      ]
+    }
+  ]
+}

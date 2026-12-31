@@ -1,0 +1,317 @@
+namespace zdoctor.scanner
+
+pub const VERSION: str = "0.0.1"
+
+@derive(std.Eq)
+pub struct ScanOptions {
+    root: str
+    diff_ref: str
+    use_diff: bool
+    baseline_path: str
+    stack_filter: str
+    threshold_override: Option<u64>
+    no_external: bool
+    no_lint: bool
+    no_types: bool
+    no_dead_code: bool
+    no_security: bool
+    no_custom: bool
+    no_md: bool
+}
+
+pub fn default_scan_options(root: str) -> ScanOptions {
+    ScanOptions {
+        root: root.clone(),
+        diff_ref: "",
+        use_diff: false,
+        baseline_path: "",
+        stack_filter: "",
+        threshold_override: .None,
+        no_external: false,
+        no_lint: false,
+        no_types: false,
+        no_dead_code: false,
+        no_security: false,
+        no_custom: false,
+        no_md: false,
+    }
+}
+
+priv struct FileRuleTask {
+    sf: zdoctor.fs_walk.SourceFile
+    run_python: bool
+    run_hono: bool
+    run_bun: bool
+    run_react: bool
+    run_flutter: bool
+    run_rust: bool
+    has_structlog: bool
+    has_pino: bool
+    is_nextjs: bool
+}
+
+priv fn run_file_task(task: FileRuleTask) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+
+    let u_diags = zdoctor.rules_universal.check_file(task.sf)
+    for d in move u_diags {
+        out.push(move d)
+    }
+
+    if task.run_python {
+        let p_diags = zdoctor.rules_python.check_file(task.sf, task.has_structlog)
+        for d in move p_diags {
+            out.push(move d)
+        }
+    }
+
+    if task.run_hono || task.run_bun {
+        let hb_diags = zdoctor.rules_hono_bun.check_file(task.sf, task.run_hono, task.run_bun, task.has_pino)
+        for d in move hb_diags {
+            out.push(move d)
+        }
+    }
+
+    if task.run_react {
+        let r_diags = zdoctor.rules_react.check_file(task.sf, task.is_nextjs)
+        for d in move r_diags {
+            out.push(move d)
+        }
+    }
+
+    if task.run_flutter {
+        let f_diags = zdoctor.rules_flutter.check_file(task.sf)
+        for d in move f_diags {
+            out.push(move d)
+        }
+    }
+
+    if task.run_rust {
+        let rs_diags = zdoctor.rules_rust.check_file(task.sf)
+        for d in move rs_diags {
+            out.push(move d)
+        }
+    }
+
+    out
+}
+
+priv fn sort_and_dedup(mut diags: Vec<zdoctor.model.Diagnostic>) -> Vec<zdoctor.model.Diagnostic> {
+    diags.sort_by { a, b =>
+        let ra = zdoctor.model.severity_rank(a.severity)
+        let rb = zdoctor.model.severity_rank(b.severity)
+        if ra < rb {
+            Ordering.Less
+        } else if ra > rb {
+            Ordering.Greater
+        } else {
+            let fc = std.text.cmp(a.file, b.file)
+            if fc != Ordering.Equal {
+                fc
+            } else if a.line < b.line {
+                Ordering.Less
+            } else if a.line > b.line {
+                Ordering.Greater
+            } else {
+                std.text.cmp(a.rule_id, b.rule_id)
+            }
+        }
+    }
+
+    let seen: Set<str> = Set.new()
+    let unique: Vec<zdoctor.model.Diagnostic> = []
+    for d in move std.mem.take(mut diags) {
+        let key = "${d.rule_id}|${d.file}|${d.line}"
+        if seen.insert(key) {
+            unique.push(move d)
+        }
+    }
+    unique
+}
+
+pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let cfg = zdoctor.config.load_config(opts.root)
+    if opts.threshold_override is .Some(t) {
+        cfg.threshold = t
+    }
+    if opts.no_external {
+        cfg.external_tools = false
+    }
+    if opts.no_lint {
+        cfg.lint = false
+    }
+    if opts.no_types {
+        cfg.types = false
+    }
+    if opts.no_dead_code {
+        cfg.dead_code = false
+    }
+    if opts.no_security {
+        cfg.security = false
+    }
+    if opts.no_custom {
+        cfg.custom_rules = false
+    }
+    if !opts.stack_filter.is_empty() {
+        cfg.enabled_stacks = [opts.stack_filter.clone()]
+    }
+
+    let units = zdoctor.detector.detect_workspace(opts.root)
+    let files = zdoctor.fs_walk.collect_source_files(opts.root, cfg.ignore_files)
+    let scanned_files = files.len()
+
+    let all_diags: Vec<zdoctor.model.Diagnostic> = []
+    let engine_statuses: Vec<zdoctor.model.EngineStatus> = []
+
+    // Infer stacks even if manifest wasn't present (e.g., standalone files in a directory)
+    let has_py = zdoctor.detector.has_stack(units, "python")
+    let has_hono = zdoctor.detector.has_stack(units, "hono")
+    let has_bun = zdoctor.detector.has_stack(units, "bun")
+    let has_react = zdoctor.detector.has_stack(units, "react")
+    let has_flutter = zdoctor.detector.has_stack(units, "flutter")
+    let has_rust = zdoctor.detector.has_stack(units, "rust")
+
+    for f in files {
+        if f.rel_path.ends_with(".py") {
+            has_py = true
+        } else if f.rel_path.ends_with(".dart") {
+            has_flutter = true
+        } else if f.rel_path.ends_with(".rs") {
+            has_rust = true
+        } else if f.rel_path.ends_with(".tsx") || f.rel_path.ends_with(".jsx") {
+            has_react = true
+        }
+    }
+
+    let run_python = has_py && zdoctor.config.is_stack_enabled(cfg, "python")
+    let run_hono = has_hono && zdoctor.config.is_stack_enabled(cfg, "hono")
+    let run_bun = has_bun && zdoctor.config.is_stack_enabled(cfg, "bun")
+    let run_react = has_react && zdoctor.config.is_stack_enabled(cfg, "react")
+    let run_flutter = has_flutter && zdoctor.config.is_stack_enabled(cfg, "flutter")
+    let run_rust = has_rust && zdoctor.config.is_stack_enabled(cfg, "rust")
+
+    let has_structlog = zdoctor.detector.has_framework(units, "structlog")
+    let has_pino = zdoctor.detector.has_framework(units, "pino")
+    let is_nextjs = zdoctor.detector.has_framework(units, "nextjs")
+
+    // Layer 2: Parallel built-in native Blood rules
+    if cfg.custom_rules {
+        let tasks: Vec<FileRuleTask> = []
+        for sf in move files {
+            tasks.push(FileRuleTask {
+                sf: move sf,
+                run_python: run_python,
+                run_hono: run_hono,
+                run_bun: run_bun,
+                run_react: run_react,
+                run_flutter: run_flutter,
+                run_rust: run_rust,
+                has_structlog: has_structlog,
+                has_pino: has_pino,
+                is_nextjs: is_nextjs,
+            })
+        }
+
+        let per_file_results = std.tasks.par_map(tasks.view_of(), |t: FileRuleTask| { run_file_task(t) })
+        let native_count: u64 = 0u64
+        for batch in move per_file_results {
+            for d in move batch {
+                native_count += 1u64
+                all_diags.push(move d)
+            }
+        }
+
+        let zpkg_diags = zdoctor.rules_universal.check_workspace_zpkg(opts.root, units)
+        for d in move zpkg_diags {
+            native_count += 1u64
+            all_diags.push(move d)
+        }
+        if run_flutter {
+            let fl_ws = zdoctor.rules_flutter.check_workspace(opts.root, units)
+            for d in move fl_ws {
+                native_count += 1u64
+                all_diags.push(move d)
+            }
+        }
+
+        engine_statuses.push(zdoctor.model.EngineStatus {
+            engine: "zdoctor-native",
+            stack: "all",
+            unit_path: ".",
+            status: "ok",
+            findings: native_count,
+            detail: "$native_count finding(s) across $scanned_files file(s)",
+        })
+    }
+
+    // Layer 1: Parallel external ecosystem tools
+    let ext_jobs = zdoctor.engines.build_jobs(opts.root, units, cfg)
+    if !ext_jobs.is_empty() {
+        let ext_results = zdoctor.engines.run_all_jobs(ext_jobs)
+        for res in move ext_results {
+            engine_statuses.push(res.status)
+            for d in move res.diagnostics {
+                all_diags.push(move d)
+            }
+        }
+    }
+
+    // Apply config ignore_rules and stack filters
+    let filtered: Vec<zdoctor.model.Diagnostic> = []
+    for d in move all_diags {
+        if zdoctor.config.is_rule_ignored(cfg, d.rule_id) {
+            continue
+        }
+        if !zdoctor.config.is_stack_enabled(cfg, d.stack) {
+            continue
+        }
+        if !cfg.security && (d.category == "security" || d.category == "dependencies") {
+            continue
+        }
+        if !cfg.dead_code && d.category == "dead-code" {
+            continue
+        }
+        if !cfg.types && d.category == "types" {
+            continue
+        }
+        filtered.push(move d)
+    }
+
+    // Apply Git --diff scoping
+    let after_diff = if opts.use_diff {
+        let changed = zdoctor.diff.changed_files_from_git(opts.root, opts.diff_ref)
+        zdoctor.diff.filter_by_changed_files(filtered, changed)
+    } else {
+        filtered
+    }
+
+    // Apply --baseline regression filtering
+    let after_baseline = if !opts.baseline_path.is_empty() {
+        let btxt = std.sys.Fs.read_text(opts.baseline_path) ?? ""
+        if !btxt.is_empty() {
+            zdoctor.diff.filter_by_baseline(after_diff, btxt)
+        } else {
+            after_diff
+        }
+    } else {
+        after_diff
+    }
+
+    let final_diags = sort_and_dedup(mut after_baseline)
+    let summary = zdoctor.scorer.compute_summary(final_diags, scanned_files, cfg.threshold)
+
+    zdoctor.model.ScanReport {
+        version: VERSION,
+        root: opts.root.clone(),
+        diff_ref: if opts.use_diff {
+            if opts.diff_ref.is_empty() { "HEAD" } else { opts.diff_ref.clone() }
+        } else {
+            ""
+        },
+        baseline_path: opts.baseline_path.clone(),
+        units: units,
+        engines: engine_statuses,
+        summary: summary,
+        diagnostics: final_diags,
+    }
+}

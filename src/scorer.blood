@@ -1,0 +1,193 @@
+namespace zdoctor.scorer
+
+priv fn isqrt(n: u64) -> u64 {
+    if n < 2u64 {
+        return n
+    }
+    let x = n
+    let y = (x + 1u64) / 2u64
+    while y < x {
+        x = y
+        y = (x + n / x) / 2u64
+    }
+    x
+}
+
+priv fn diag_weight_tenths(d: zdoctor.model.Diagnostic) -> u64 {
+    let base: u64 = if d.severity == "critical" {
+        140u64
+    } else if d.severity == "error" {
+        50u64
+    } else if d.severity == "warning" {
+        15u64
+    } else {
+        3u64
+    }
+    let is_sec_or_dep = d.category == "security" || d.category == "dependencies"
+    if is_sec_or_dep && (d.severity == "critical" || d.severity == "error") {
+        return base + 40u64
+    }
+    base
+}
+
+pub fn score_label(score: u64) -> str {
+    if score >= 75u64 {
+        return "Great"
+    }
+    if score >= 50u64 {
+        return "Needs Work"
+    }
+    "Critical"
+}
+
+priv fn normalized_penalty(raw_tenths: u64, scanned_files: u64) -> u64 {
+    let eff_files = if scanned_files < 1u64 { 1u64 } else { scanned_files }
+    let base_divisor = 10u64 + isqrt(eff_files) * 2u64
+    (raw_tenths * 16u64) / (base_divisor * 10u64)
+}
+
+pub fn compute_summary(
+    diagnostics: Vec<zdoctor.model.Diagnostic>,
+    scanned_files: u64,
+    threshold: u64,
+) -> zdoctor.model.ScoreSummary {
+    let critical: u64 = 0u64
+    let errors: u64 = 0u64
+    let warnings: u64 = 0u64
+    let info: u64 = 0u64
+    let dead_code: u64 = 0u64
+    let security: u64 = 0u64
+    let dependencies: u64 = 0u64
+    let total_tenths: u64 = 0u64
+
+    let cat_tenths: Map<str, u64> = Map.new()
+    let cat_counts: Map<str, u64> = Map.new()
+    let rule_tenths: Map<str, u64> = Map.new()
+    let rule_counts: Map<str, u64> = Map.new()
+    let rule_sev: Map<str, str> = Map.new()
+    let rule_sugg: Map<str, str> = Map.new()
+
+    for d in diagnostics {
+        let w = diag_weight_tenths(d)
+        total_tenths += w
+
+        if d.severity == "critical" {
+            critical += 1u64
+        } else if d.severity == "error" {
+            errors += 1u64
+        } else if d.severity == "warning" {
+            warnings += 1u64
+        } else {
+            info += 1u64
+        }
+
+        if d.category == "dead-code" {
+            dead_code += 1u64
+        }
+        if d.category == "security" {
+            security += 1u64
+        }
+        if d.category == "dependencies" {
+            dependencies += 1u64
+        }
+
+        let prev_ct = cat_tenths.lookup(d.category) ?? 0u64
+        cat_tenths.insert(d.category.clone(), prev_ct + w)
+        let prev_cc = cat_counts.lookup(d.category) ?? 0u64
+        cat_counts.insert(d.category.clone(), prev_cc + 1u64)
+
+        let prev_rt = rule_tenths.lookup(d.rule_id) ?? 0u64
+        rule_tenths.insert(d.rule_id.clone(), prev_rt + w)
+        let prev_rc = rule_counts.lookup(d.rule_id) ?? 0u64
+        rule_counts.insert(d.rule_id.clone(), prev_rc + 1u64)
+        if !rule_sev.contains(d.rule_id) {
+            rule_sev.insert(d.rule_id.clone(), d.severity.clone())
+            rule_sugg.insert(d.rule_id.clone(), d.suggestion.clone())
+        }
+    }
+
+    let pen = normalized_penalty(total_tenths, scanned_files)
+    let score = if pen >= 100u64 { 0u64 } else { 100u64 - pen }
+    let label = score_label(score)
+
+    // Per-category scores in deterministic canonical order
+    let all_cats: Vec<str> = [
+        "security",
+        "correctness",
+        "performance",
+        "types",
+        "architecture",
+        "dead-code",
+        "dependencies",
+        "style",
+    ]
+    let categories: Vec<zdoctor.model.CategoryScore> = []
+    for c in all_cats {
+        let issues = cat_counts.lookup(c) ?? 0u64
+        let ct = cat_tenths.lookup(c) ?? 0u64
+        let cpen = normalized_penalty(ct, scanned_files)
+        let cscore = if cpen >= 100u64 { 0u64 } else { 100u64 - cpen }
+        categories.push(zdoctor.model.CategoryScore {
+            category: c.clone(),
+            score: cscore,
+            issues: issues,
+        })
+    }
+
+    // Build top fixes sorted by highest impact points
+    let all_fixes: Vec<zdoctor.model.TopFix> = []
+    let rkeys = rule_tenths.keys_view()
+    for i in 0u64..rkeys.len() {
+        let rk = rkeys[i].clone()
+        let rt = rule_tenths.lookup(rk) ?? 0u64
+        let rc = rule_counts.lookup(rk) ?? 0u64
+        let rsev = rule_sev.lookup(rk) ?? "warning"
+        let rsugg = rule_sugg.lookup(rk) ?? ""
+        let impact = normalized_penalty(rt, scanned_files)
+        let eff_impact = if impact == 0u64 && rt > 0u64 { 1u64 } else { impact }
+        all_fixes.push(zdoctor.model.TopFix {
+            rule_id: rk,
+            severity: rsev,
+            count: rc,
+            impact_points: eff_impact,
+            suggestion: rsugg,
+        })
+    }
+
+    all_fixes.sort_by { a, b =>
+        if a.impact_points > b.impact_points {
+            Ordering.Less
+        } else if a.impact_points < b.impact_points {
+            Ordering.Greater
+        } else if a.count > b.count {
+            Ordering.Less
+        } else if a.count < b.count {
+            Ordering.Greater
+        } else {
+            std.text.cmp(a.rule_id, b.rule_id)
+        }
+    }
+
+    let top_fixes: Vec<zdoctor.model.TopFix> = []
+    let limit = if all_fixes.len() > 5u64 { 5u64 } else { all_fixes.len() }
+    for i in 0u64..limit {
+        top_fixes.push(all_fixes[i].clone())
+    }
+
+    zdoctor.model.ScoreSummary {
+        score: score,
+        label: label,
+        threshold: threshold,
+        passed: score >= threshold,
+        scanned_files: scanned_files,
+        critical: critical,
+        errors: errors,
+        warnings: warnings,
+        info: info,
+        dead_code: dead_code,
+        security: security,
+        dependencies: dependencies,
+        categories: categories,
+        top_fixes: top_fixes,
+    }
+}

@@ -1,0 +1,228 @@
+namespace zdoctor.rules_flutter
+
+pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnostic> {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    let rel = sf.rel_path.clone()
+
+    // 1. pubspec.yaml unpinned `: any` dependencies
+    if rel == "pubspec.yaml" || rel.ends_with("/pubspec.yaml") {
+        let line_no: u64 = 0u64
+        for line in sf.lines {
+            line_no += 1u64
+            let t = line.trim()
+            if t.is_empty() || t.starts_with("#") {
+                continue
+            }
+            if t.ends_with(": any") && !zdoctor.rules_util.has_inline_disable(line, "flutter/pubspec-any-version") {
+                diags.push(zdoctor.model.make_diag(
+                    "flutter/pubspec-any-version",
+                    "flutter",
+                    "dependencies",
+                    "error",
+                    rel,
+                    line_no,
+                    1u64,
+                    "Dependency pinned to `any` in pubspec.yaml",
+                    "Pin to an explicit caret SemVer constraint (e.g., `^1.0.0`)",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+        return diags
+    }
+
+    if !rel.ends_with(".dart") || zdoctor.rules_util.is_test_path(rel) {
+        return diags
+    }
+
+    // Check controller creation vs dispose() at file level
+    let has_controller = sf.content.contains("TextEditingController(")
+        || sf.content.contains("AnimationController(")
+        || sf.content.contains("ScrollController(")
+        || sf.content.contains("FocusNode(")
+    if has_controller && !sf.content.contains("void dispose(") && !sf.content.contains(".dispose(") {
+        if !sf.content.contains("zdoctor-ignore: flutter/controller-missing-dispose") {
+            // Find exact line of first controller instantiation
+            let ctrl_line: u64 = 1u64
+            let ln: u64 = 0u64
+            for line in sf.lines {
+                ln += 1u64
+                if line.contains("TextEditingController(")
+                    || line.contains("AnimationController(")
+                    || line.contains("ScrollController(")
+                    || line.contains("FocusNode(")
+                {
+                    ctrl_line = ln
+                    break
+                }
+            }
+            diags.push(zdoctor.model.make_diag(
+                "flutter/controller-missing-dispose",
+                "flutter",
+                "performance",
+                "error",
+                rel,
+                ctrl_line,
+                1u64,
+                "Flutter controller or FocusNode created without calling `.dispose()`",
+                "Override `void dispose()` and dispose every controller/FocusNode before `super.dispose()`",
+                "zdoctor",
+                "controller-dispose",
+            ))
+        }
+    }
+
+    let lines = sf.lines
+    let total = lines.len()
+    let seen_await_in_fn = false
+    let mounted_checked = false
+    let fn_brace_depth: i64 = 0
+    let dynamic_count: u64 = 0u64
+
+    let i: u64 = 0u64
+    while i < total {
+        let line = lines[i].clone()
+        let line_no = i + 1u64
+        if zdoctor.rules_util.is_comment_line(line, false) {
+            i += 1u64
+            continue
+        }
+        let t = line.trim()
+
+        // Track async function boundaries coarsely
+        if t.contains(" async ") || t.ends_with(" async {") || t.contains("async {") {
+            seen_await_in_fn = false
+            mounted_checked = false
+            fn_brace_depth = 0
+        }
+        if t.contains("await ") {
+            seen_await_in_fn = true
+            mounted_checked = false
+        }
+        if t.contains("mounted") {
+            mounted_checked = true
+        }
+        if t == "}" && fn_brace_depth <= 1 {
+            seen_await_in_fn = false
+            mounted_checked = false
+        }
+
+        // 2. print() in production lib/
+        if zdoctor.rules_util.contains_call(t, "print") {
+            if !zdoctor.rules_util.has_inline_disable(line, "flutter/print-in-production") {
+                diags.push(zdoctor.model.make_diag(
+                    "flutter/print-in-production",
+                    "flutter",
+                    "style",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "print("),
+                    "`print()` invoked in Flutter production source",
+                    "Use `debugPrint()` or a structured logger instead of `print()`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 3. setState() after await without mounted guard
+        if seen_await_in_fn && !mounted_checked && t.contains("setState(") {
+            if !zdoctor.rules_util.has_inline_disable(line, "flutter/setstate-after-async") {
+                diags.push(zdoctor.model.make_diag(
+                    "flutter/setstate-after-async",
+                    "flutter",
+                    "correctness",
+                    "error",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "setState("),
+                    "`setState()` called after `await` without checking `mounted`",
+                    "Add `if (!mounted) return;` before calling `setState()`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 4. BuildContext usage across async gap without mounted guard
+        let uses_ctx = t.contains("Navigator.of(context)")
+            || t.contains("ScaffoldMessenger.of(context)")
+            || t.contains("Theme.of(context)")
+            || t.contains("showDialog(")
+        if seen_await_in_fn && !mounted_checked && uses_ctx && t.contains("context") {
+            if !zdoctor.rules_util.has_inline_disable(line, "flutter/build-context-across-async") {
+                diags.push(zdoctor.model.make_diag(
+                    "flutter/build-context-across-async",
+                    "flutter",
+                    "correctness",
+                    "error",
+                    rel,
+                    line_no,
+                    1u64,
+                    "`BuildContext` used across an async gap without checking `context.mounted`",
+                    "Guard with `if (!context.mounted) return;` before referencing `context` after `await`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 5. Explicit `dynamic` type annotations (cap per file to avoid spam)
+        if dynamic_count < 5u64 && zdoctor.rules_util.contains_word(t, "dynamic") {
+            if !t.contains("Map<String, dynamic>") && !zdoctor.rules_util.has_inline_disable(line, "flutter/dynamic-type-abuse") {
+                dynamic_count += 1u64
+                diags.push(zdoctor.model.make_diag(
+                    "flutter/dynamic-type-abuse",
+                    "flutter",
+                    "types",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(line, "dynamic"),
+                    "Explicit `dynamic` type weakens Dart sound type safety",
+                    "Replace `dynamic` with `Object?`, a generic parameter, or a concrete model class",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        i += 1u64
+    }
+
+    diags
+}
+
+pub fn check_workspace(root: str, units: Vec<zdoctor.model.DetectedUnit>) -> Vec<zdoctor.model.Diagnostic> needs { std.sys.Fs } {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    for u in units {
+        if !u.stacks.contains("flutter") {
+            continue
+        }
+        let unit_abs = if u.path == "." {
+            std.path.normalize(root)
+        } else {
+            std.path.join(root, u.path)
+        }
+        let has_ao = std.sys.Fs.exists(std.path.join(unit_abs, "analysis_options.yaml")) ?? false
+        if !has_ao {
+            let file_ref = if u.path == "." { "pubspec.yaml" } else { "${u.path}/pubspec.yaml" }
+            diags.push(zdoctor.model.make_diag(
+                "flutter/missing-analysis-options",
+                "flutter",
+                "architecture",
+                "warning",
+                file_ref,
+                1u64,
+                1u64,
+                "Flutter/Dart project missing `analysis_options.yaml`",
+                "Add `analysis_options.yaml` including `package:flutter_lints/flutter.yaml`",
+                "zdoctor",
+                "analysis_options.yaml",
+            ))
+        }
+    }
+    diags
+}

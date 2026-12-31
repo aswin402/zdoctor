@@ -1,0 +1,328 @@
+namespace zdoctor.tests
+
+priv fn make_sf(rel: str, content: str) -> zdoctor.fs_walk.SourceFile {
+    zdoctor.fs_walk.SourceFile {
+        rel_path: rel.clone(),
+        abs_path: rel.clone(),
+        content: content.clone(),
+        lines: content.lines(),
+    }
+}
+
+priv fn has_rule(diags: Vec<zdoctor.model.Diagnostic>, rule_id: str) -> bool {
+    for d in diags {
+        if d.rule_id == rule_id {
+            return true
+        }
+    }
+    false
+}
+
+test "config parses flat and nested ignore fields and wildcard ignores" {
+    let raw = "{\"threshold\": 85, \"external_tools\": false, \"ignore\": {\"rules\": [\"ruff/*\", \"rust/unwrap-in-prod\"], \"files\": [\"migrations/\"]}}"
+    let cfg = zdoctor.config.parse_config_json(raw)
+    assert cfg.threshold == 85u64
+    assert !cfg.external_tools
+    assert zdoctor.config.is_rule_ignored(cfg, "ruff/F401")
+    assert zdoctor.config.is_rule_ignored(cfg, "rust/unwrap-in-prod")
+    assert !zdoctor.config.is_rule_ignored(cfg, "fastapi/missing-await")
+}
+
+test "polyglot monorepo detector identifies all 6 stacks and zpkg" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("mono/apps/web")?
+        std.sys.Fs.make_dir_all("mono/apps/api")?
+        std.sys.Fs.make_dir_all("mono/apps/mobile")?
+        std.sys.Fs.make_dir_all("mono/services/py")?
+        std.sys.Fs.make_dir_all("mono/crates/core")?
+
+        std.sys.write_text("mono/zpkg.json", "{\"stack\": \"pern-monorepo\"}")?
+        std.sys.write_text("mono/apps/web/package.json", "{\"dependencies\":{\"react\":\"^19.0.0\",\"next\":\"^16.0.0\"}}")?
+        std.sys.write_text("mono/apps/api/package.json", "{\"dependencies\":{\"hono\":\"^5.0.0\",\"zod\":\"^4.0.0\",\"pino\":\"^9.0.0\"},\"packageManager\":\"bun@1.2.0\"}")?
+        std.sys.write_text("mono/apps/api/bun.lock", "")?
+        std.sys.write_text("mono/apps/mobile/pubspec.yaml", "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n  flutter_riverpod: ^3.0.0\n")?
+        std.sys.write_text("mono/services/py/pyproject.toml", "[project]\ndependencies = [\"fastapi\", \"sqlalchemy\", \"pydantic\", \"structlog\"]\n")?
+        std.sys.write_text("mono/crates/core/Cargo.toml", "[package]\nname = \"core\"\n[dependencies]\ntokio = \"1\"\naxum = \"0.8\"\n")?
+
+        let units = zdoctor.detector.detect_workspace("mono")
+        assert zdoctor.detector.has_stack(units, "react")
+        assert zdoctor.detector.has_stack(units, "hono")
+        assert zdoctor.detector.has_stack(units, "bun")
+        assert zdoctor.detector.has_stack(units, "flutter")
+        assert zdoctor.detector.has_stack(units, "python")
+        assert zdoctor.detector.has_stack(units, "rust")
+        assert zdoctor.detector.has_framework(units, "nextjs")
+        assert zdoctor.detector.has_framework(units, "riverpod")
+        assert zdoctor.detector.has_framework(units, "fastapi")
+        assert zdoctor.detector.has_framework(units, "tokio")
+        assert zdoctor.detector.has_framework(units, "zpkg")
+    }
+}
+
+test "universal rules catch hardcoded secrets, private keys, and respect inline ignore" {
+    let bad = make_sf(
+        "src/config.ts",
+        "const SECRET_KEY = \"super-real-prod-secret-998877\"\nconst OK = \"example_placeholder\"\nconst SUPPRESSED = \"sk_live_abc1234567890\" // zdoctor-ignore: universal/hardcoded-secret\n// FIXME: tighten retry backoff\n",
+    )
+    let diags = zdoctor.rules_universal.check_file(bad)
+    assert has_rule(diags, "universal/hardcoded-secret")
+    assert has_rule(diags, "universal/fixme-hack-debt")
+    assert diags.len() == 2u64
+
+    let pem = make_sf("keys/id.txt", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n")
+    let pem_diags = zdoctor.rules_universal.check_file(pem)
+    assert has_rule(pem_diags, "universal/private-key-material")
+}
+
+test "python rules detect FastAPI, SQLAlchemy, Pydantic, and structlog pitfalls" {
+    let py = "from pydantic import BaseModel, validator\n"
+    py.push("class Auth(BaseModel):\n")
+    py.push("    password: str\n")
+    py.push("    @validator(\"password\")\n")
+    py.push("    def check_pw(cls, v): return v\n")
+    py.push("app.add_middleware(CORSMiddleware, allow_origins=[\"*\"], allow_credentials=True)\n")
+    py.push("@app.get(\"users\")\n")
+    py.push("async def list_users(tags: list = []):\n")
+    py.push("    time.sleep(1)\n")
+    py.push("    res = db.execute(select(User))\n")
+    py.push("    old = db.query(User).all()\n")
+    py.push("    conn = await engine.connect()\n")
+    py.push("    for u in old:\n")
+    py.push("        await db.execute(select(Order))\n")
+    py.push("    try:\n")
+    py.push("        print(\"debug\")\n")
+    py.push("    except Exception:\n")
+    py.push("        pass\n")
+
+    let diags = zdoctor.rules_python.check_file(make_sf("app/routes.py", py), true)
+    assert has_rule(diags, "fastapi/insecure-cors")
+    assert has_rule(diags, "fastapi/invalid-route-path")
+    assert has_rule(diags, "fastapi/missing-response-model")
+    assert has_rule(diags, "fastapi/mutable-default-arg")
+    assert has_rule(diags, "fastapi/sync-in-async-route")
+    assert has_rule(diags, "fastapi/missing-await")
+    assert has_rule(diags, "sqlalchemy/sync-query-in-async")
+    assert has_rule(diags, "database/connection-leak")
+    assert has_rule(diags, "database/n-plus-one-query")
+    assert has_rule(diags, "fastapi/bare-except-swallow")
+    assert has_rule(diags, "pydantic/v1-deprecated")
+    assert has_rule(diags, "pydantic/plain-secret-field")
+    assert has_rule(diags, "structlog/print-in-app")
+}
+
+test "hono and bun rules catch framework security and runtime issues" {
+    let ts = "import { Hono } from \"hono\"\n"
+    ts.push("import bcrypt from \"bcrypt\"\n")
+    ts.push("const app = new Hono()\n")
+    ts.push("app.use(\"*\", cors({ origin: \"*\", credentials: true }))\n")
+    ts.push("app.post(\"/items\", async (c) => {\n")
+    ts.push("  const data = fs.readFileSync(\"a.json\", \"utf8\")\n")
+    ts.push("  const body = await c.req.json()\n")
+    ts.push("  console.log(body)\n")
+    ts.push("  return c.json({ data })\n")
+    ts.push("})\n")
+    ts.push("export default app\n")
+
+    let diags = zdoctor.rules_hono_bun.check_file(make_sf("src/index.ts", ts), true, true, true)
+    assert has_rule(diags, "hono/missing-secure-headers")
+    assert has_rule(diags, "hono/missing-error-handler")
+    assert has_rule(diags, "hono/wildcard-cors-credentials")
+    assert has_rule(diags, "hono/unvalidated-req-json")
+    assert has_rule(diags, "hono/console-log-in-handler")
+    assert has_rule(diags, "bun/sync-fs-in-server")
+    assert has_rule(diags, "bun/bcrypt-instead-of-native")
+
+    let ci = zdoctor.rules_hono_bun.check_file(
+        make_sf(".github/workflows/ci.yml", "steps:\n  - run: bun install\n"),
+        false,
+        true,
+        false,
+    )
+    assert has_rule(ci, "bun/unfrozen-ci-install")
+
+    let tsc = zdoctor.rules_hono_bun.check_file(
+        make_sf("tsconfig.json", "{\"compilerOptions\":{\"target\":\"ESNext\"}}"),
+        true,
+        true,
+        false,
+    )
+    assert has_rule(tsc, "bun/tsconfig-strict-missing")
+}
+
+test "react rules catch XSS, index keys, fetch in effect, target blank, and missing cleanup" {
+    let tsx = "export function Page({ items, html }: any) {\n"
+    tsx.push("  useEffect(() => {\n")
+    tsx.push("    fetch(\"/api/data\")\n")
+    tsx.push("    window.addEventListener(\"resize\", onResize)\n")
+    tsx.push("  }, [])\n")
+    tsx.push("  console.log(items)\n")
+    tsx.push("  return (\n")
+    tsx.push("    <div>\n")
+    tsx.push("      <div dangerouslySetInnerHTML={{ __html: html }} />\n")
+    tsx.push("      <a href=\"https://x.com\" target=\"_blank\">Link</a>\n")
+    tsx.push("      <img src=\"/a.png\" />\n")
+    tsx.push("      {items.map((it: any, index: number) => <span key={index}>{it}</span>)}\n")
+    tsx.push("    </div>\n")
+    tsx.push("  )\n")
+    tsx.push("}\n")
+
+    let diags = zdoctor.rules_react.check_file(make_sf("src/Page.tsx", tsx), true)
+    assert has_rule(diags, "react/dangerously-set-inner-html")
+    assert has_rule(diags, "react/array-index-key")
+    assert has_rule(diags, "react/fetch-in-use-effect")
+    assert has_rule(diags, "react/effect-missing-cleanup")
+    assert has_rule(diags, "react/target-blank-noopener")
+    assert has_rule(diags, "react/console-in-component")
+    assert has_rule(diags, "react/nextjs-img-tag")
+}
+
+test "flutter rules catch print, async setState/context, missing dispose, dynamic, and pubspec any" {
+    let dart = "class _MyPageState extends State<MyPage> {\n"
+    dart.push("  final _ctrl = TextEditingController();\n")
+    dart.push("  dynamic rawData;\n")
+    dart.push("  Future<void> submit() async {\n")
+    dart.push("    print(\"submitting\");\n")
+    dart.push("    await Future.delayed(Duration(seconds: 1));\n")
+    dart.push("    setState(() {});\n")
+    dart.push("    Navigator.of(context).pop();\n")
+    dart.push("  }\n")
+    dart.push("}\n")
+
+    let diags = zdoctor.rules_flutter.check_file(make_sf("lib/my_page.dart", dart))
+    assert has_rule(diags, "flutter/print-in-production")
+    assert has_rule(diags, "flutter/setstate-after-async")
+    assert has_rule(diags, "flutter/build-context-across-async")
+    assert has_rule(diags, "flutter/controller-missing-dispose")
+    assert has_rule(diags, "flutter/dynamic-type-abuse")
+
+    let pub = zdoctor.rules_flutter.check_file(make_sf("pubspec.yaml", "dependencies:\n  dio: any\n"))
+    assert has_rule(pub, "flutter/pubspec-any-version")
+}
+
+test "rust rules catch unwrap, undocumented unsafe, blocking in async, dbg, todo, wildcard, and skip cfg(test)" {
+    let rs = "async fn handler() {\n"
+    rs.push("    std::thread::sleep(std::time::Duration::from_secs(1));\n")
+    rs.push("    let x = get().unwrap();\n")
+    rs.push("    dbg!(&x);\n")
+    rs.push("    unsafe { do_ptr(); }\n")
+    rs.push("    // SAFETY: pointer is valid\n")
+    rs.push("    unsafe { do_safe_ptr(); }\n")
+    rs.push("    todo!()\n")
+    rs.push("}\n")
+    rs.push("#[cfg(test)]\n")
+    rs.push("mod tests {\n")
+    rs.push("    fn t() { let _ = Some(1).unwrap(); }\n")
+    rs.push("}\n")
+
+    let diags = zdoctor.rules_rust.check_file(make_sf("src/main.rs", rs))
+    assert has_rule(diags, "rust/blocking-in-async")
+    assert has_rule(diags, "rust/unwrap-in-prod")
+    assert has_rule(diags, "rust/dbg-macro-leftover")
+    assert has_rule(diags, "rust/unsafe-block-undocumented")
+    assert has_rule(diags, "rust/panic-todo-in-prod")
+    // Exactly 1 unwrap and 1 undocumented unsafe (cfg(test) and // SAFETY: skipped)
+    let unwrap_n: u64 = 0u64
+    let unsafe_n: u64 = 0u64
+    for d in diags {
+        if d.rule_id == "rust/unwrap-in-prod" {
+            unwrap_n += 1u64
+        }
+        if d.rule_id == "rust/unsafe-block-undocumented" {
+            unsafe_n += 1u64
+        }
+    }
+    assert unwrap_n == 1u64
+    assert unsafe_n == 1u64
+
+    let cargo = zdoctor.rules_rust.check_file(make_sf("Cargo.toml", "[dependencies]\nserde = \"*\"\n"))
+    assert has_rule(cargo, "rust/wildcard-dep-version")
+}
+
+test "external engine output parsers decode ruff, oxlint, clippy, dart-analyze, and knip" {
+    let ruff_out = "[{\"code\":\"F401\",\"message\":\"unused import\",\"filename\":\"/repo/app.py\",\"location\":{\"row\":3,\"column\":1}}]"
+    let rd = zdoctor.engines.parse_ruff_json(ruff_out, ".", "/repo")
+    assert rd.len() == 1u64
+    assert rd[0u64].rule_id == "ruff/F401"
+    assert rd[0u64].file == "app.py"
+    assert rd[0u64].line == 3u64
+
+    let ox_out = "{\"diagnostics\":[{\"code\":\"eslint(no-unused-vars)\",\"message\":\"unused\",\"severity\":\"warning\",\"filename\":\"src/a.tsx\",\"labels\":[{\"span\":{\"line\":7,\"column\":4}}]}]}"
+    let od = zdoctor.engines.parse_oxlint_json(ox_out, "react", "apps/web", "/repo/apps/web")
+    assert od.len() == 1u64
+    assert od[0u64].file == "apps/web/src/a.tsx"
+    assert od[0u64].line == 7u64
+
+    let clippy_out = "{\"reason\":\"compiler-message\",\"message\":{\"level\":\"warning\",\"message\":\"redundant clone\",\"code\":{\"code\":\"clippy::redundant_clone\"},\"spans\":[{\"file_name\":\"src/lib.rs\",\"line_start\":12,\"column_start\":9}]}}\n"
+    let cd = zdoctor.engines.parse_clippy_ndjson(clippy_out, "crates/core")
+    assert cd.len() == 1u64
+    assert cd[0u64].rule_id == "clippy/redundant_clone"
+    assert cd[0u64].file == "crates/core/src/lib.rs"
+
+    let dart_out = "WARNING|STATIC_WARNING|unused_local_variable|/app/lib/main.dart|14|5|3|The value of local variable is unused.\n"
+    let dd = zdoctor.engines.parse_dart_analyze_machine(dart_out, ".", "/app")
+    assert dd.len() == 1u64
+    assert dd[0u64].rule_id == "dart-analyze/unused_local_variable"
+    assert dd[0u64].category == "dead-code"
+    assert dd[0u64].file == "lib/main.dart"
+
+    let knip_out = "{\"files\":[\"src/orphan.ts\"],\"issues\":[{\"file\":\"src/util.ts\",\"exports\":[{\"name\":\"deadFn\",\"line\":9}]}]}"
+    let kd = zdoctor.engines.parse_knip_json(knip_out, "hono", ".")
+    assert kd.len() == 2u64
+    assert has_rule(kd, "knip/unused-file")
+    assert has_rule(kd, "knip/unused-export")
+}
+
+test "offline scorer normalizes by repo size and baseline filters only new regressions" {
+    let d1 = zdoctor.model.make_diag("hono/unvalidated-req-json", "hono", "security", "error", "src/a.ts", 10u64, 1u64, "unvalidated", "use zValidator", "zdoctor", "await c.req.json()")
+    let d2 = zdoctor.model.make_diag("universal/hardcoded-secret", "universal", "security", "critical", "src/b.ts", 2u64, 1u64, "secret", "use env", "zdoctor", "SECRET_KEY=\"abc\"")
+
+    let clean = zdoctor.scorer.compute_summary([], 10u64, 75u64)
+    assert clean.score == 100u64
+    assert clean.passed
+    assert clean.label == "Great"
+
+    let small_s = zdoctor.scorer.compute_summary([d1.clone(), d2.clone()], 5u64, 75u64)
+    let large_s = zdoctor.scorer.compute_summary([d1.clone(), d2.clone()], 200u64, 75u64)
+    assert small_s.score < large_s.score
+    assert !small_s.top_fixes.is_empty()
+    assert small_s.top_fixes[0u64].rule_id == "universal/hardcoded-secret"
+
+    // Baseline containing d1 only -> filtering [d1, d2] leaves only new regression d2
+    let base_report = zdoctor.model.ScanReport {
+        version: "0.0.1",
+        root: ".",
+        diff_ref: "",
+        baseline_path: "",
+        units: [],
+        engines: [],
+        summary: clean,
+        diagnostics: [d1.clone()],
+    }
+    let base_json = zdoctor.reporter.render_json(base_report)
+    let new_only = zdoctor.diff.filter_by_baseline([d1, d2], base_json)
+    assert new_only.len() == 1u64
+    assert new_only[0u64].rule_id == "universal/hardcoded-secret"
+}
+
+test "native MCP stdio JSON-RPC handles initialize, tools/list, and tools/call" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("ws/src")?
+        std.sys.write_text("ws/Cargo.toml", "[package]\nname = \"demo\"\n[dependencies]\nserde = \"*\"\n")?
+        std.sys.write_text("ws/src/main.rs", "fn main() { let _ = Some(1).unwrap(); }\n")?
+
+        let r_init = zdoctor.mcp.handle_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}")
+        assert r_init is .Some(s1) && s1.contains("protocolVersion") && s1.contains("zdoctor")
+
+        let r_notif = zdoctor.mcp.handle_rpc_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+        assert r_notif is .None
+
+        let r_list = zdoctor.mcp.handle_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+        assert r_list is .Some(s2) && s2.contains("zdoctor_scan") && s2.contains("zdoctor_explain")
+
+        let r_exp = zdoctor.mcp.handle_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"zdoctor_explain\",\"arguments\":{\"rule_id\":\"rust/wildcard-dep-version\"}}}")
+        assert r_exp is .Some(s3) && s3.contains("Cargo.toml") && s3.contains("\"isError\":false")
+
+        let r_scan = zdoctor.mcp.handle_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"zdoctor_scan\",\"arguments\":{\"path\":\"ws\",\"external\":false}}}")
+        assert r_scan is .Some(s4) && s4.contains("rust/wildcard-dep-version") && s4.contains("rust/unwrap-in-prod")
+    }
+}

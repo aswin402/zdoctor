@@ -1,0 +1,281 @@
+namespace zdoctor.detector
+
+priv fn push_unique(mut xs: Vec<str>, val: str) {
+    if !xs.contains(val) {
+        xs.push(val.clone())
+    }
+}
+
+priv fn has_file(dir: str, name: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(std.path.join(dir, name)) ?? false
+}
+
+priv fn read_file_opt(dir: str, name: str) -> str needs { std.sys.Fs } {
+    let p = std.path.join(dir, name)
+    std.sys.Fs.read_text(p) ?? ""
+}
+
+priv fn pkg_has_dep(pkg_json: std.json.Value, dep_name: str) -> bool {
+    let sections: Vec<str> = ["dependencies", "devDependencies", "peerDependencies"]
+    for sec in sections {
+        if pkg_json.get_view(sec) is .Some(obj) {
+            if obj.is_object() && obj.get_view(dep_name) is .Some(_) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn detect_unit(root: str, rel_path: str) -> Option<zdoctor.model.DetectedUnit> needs { std.sys.Fs } {
+    let abs = if rel_path == "." || rel_path.is_empty() {
+        root.clone()
+    } else {
+        std.path.join(root, rel_path)
+    }
+
+    let stacks: Vec<str> = []
+    let frameworks: Vec<str> = []
+    let has_zpkg = false
+    let zpkg_stack = ""
+
+    // 1. Check zpkg.json metadata (Turn-1 zpkg synergy)
+    let zpkg_txt = read_file_opt(abs, "zpkg.json")
+    if !zpkg_txt.is_empty() {
+        has_zpkg = true
+        match try std.json.Value.parse(zpkg_txt) {
+            .Ok(jv) => {
+                if jv.get_view("stack") is .Some(sv) {
+                    if sv.as_str() is .Some(s) {
+                        zpkg_stack = s
+                    }
+                }
+                if zpkg_stack.is_empty() {
+                    if jv.get_view("project") is .Some(pv) {
+                        if pv.get_view("stack") is .Some(sv2) {
+                            if sv2.as_str() is .Some(s2) {
+                                zpkg_stack = s2
+                            }
+                        }
+                    }
+                }
+            }
+            .Err(_) => {}
+        }
+        push_unique(mut frameworks, "zpkg")
+    }
+
+    // 2. JavaScript / TypeScript: React, Hono, Bun
+    let pkg_txt = read_file_opt(abs, "package.json")
+    let has_bun_lock = has_file(abs, "bun.lock") || has_file(abs, "bun.lockb") || has_file(abs, "bunfig.toml")
+    if has_bun_lock {
+        push_unique(mut stacks, "bun")
+        push_unique(mut frameworks, "bun")
+    }
+    if !pkg_txt.is_empty() {
+        match try std.json.Value.parse(pkg_txt) {
+            .Ok(pkg) => {
+                if pkg_has_dep(pkg, "react") || pkg_has_dep(pkg, "react-dom") || pkg_has_dep(pkg, "react-native") {
+                    push_unique(mut stacks, "react")
+                    if pkg_has_dep(pkg, "next") {
+                        push_unique(mut frameworks, "nextjs")
+                    }
+                    if pkg_has_dep(pkg, "vite") {
+                        push_unique(mut frameworks, "vite")
+                    }
+                    if pkg_has_dep(pkg, "expo") {
+                        push_unique(mut frameworks, "expo")
+                    }
+                    if pkg_has_dep(pkg, "react-native") {
+                        push_unique(mut frameworks, "react-native")
+                    }
+                    if pkg_has_dep(pkg, "@tanstack/react-router") || pkg_has_dep(pkg, "@tanstack/react-query") {
+                        push_unique(mut frameworks, "tanstack")
+                    }
+                    if pkg_has_dep(pkg, "astro") {
+                        push_unique(mut frameworks, "astro")
+                    }
+                }
+                if pkg_has_dep(pkg, "hono") {
+                    push_unique(mut stacks, "hono")
+                    push_unique(mut frameworks, "hono")
+                    if pkg_has_dep(pkg, "@hono/zod-validator") || pkg_has_dep(pkg, "zod") {
+                        push_unique(mut frameworks, "zod")
+                    }
+                    if pkg_has_dep(pkg, "drizzle-orm") {
+                        push_unique(mut frameworks, "drizzle")
+                    }
+                    if pkg_has_dep(pkg, "pino") {
+                        push_unique(mut frameworks, "pino")
+                    }
+                }
+                if pkg_has_dep(pkg, "bun-types") || pkg_has_dep(pkg, "@types/bun") {
+                    push_unique(mut stacks, "bun")
+                    push_unique(mut frameworks, "bun")
+                }
+                if pkg.get_view("packageManager") is .Some(pm) {
+                    if pm.as_str() is .Some(pms) {
+                        if pms.starts_with("bun@") || pms == "bun" {
+                            push_unique(mut stacks, "bun")
+                            push_unique(mut frameworks, "bun")
+                        }
+                    }
+                }
+                if pkg_has_dep(pkg, "@biomejs/biome") || has_file(abs, "biome.json") || has_file(abs, "biome.jsonc") {
+                    push_unique(mut frameworks, "biome")
+                }
+                if pkg_has_dep(pkg, "oxlint") || has_file(abs, ".oxlintrc.json") {
+                    push_unique(mut frameworks, "oxlint")
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+
+    // 3. Python (FastAPI, SQLAlchemy, Pydantic, structlog, uv)
+    let pyproj = read_file_opt(abs, "pyproject.toml")
+    let reqs = read_file_opt(abs, "requirements.txt")
+    let py_meta = "$pyproj\n$reqs"
+    if !pyproj.is_empty() || !reqs.is_empty() || has_file(abs, "setup.py") || has_file(abs, "uv.lock") {
+        push_unique(mut stacks, "python")
+        if py_meta.contains("fastapi") {
+            push_unique(mut frameworks, "fastapi")
+        }
+        if py_meta.contains("sqlalchemy") {
+            push_unique(mut frameworks, "sqlalchemy")
+        }
+        if py_meta.contains("pydantic") {
+            push_unique(mut frameworks, "pydantic")
+        }
+        if py_meta.contains("structlog") {
+            push_unique(mut frameworks, "structlog")
+        }
+        if py_meta.contains("django") {
+            push_unique(mut frameworks, "django")
+        }
+        if has_file(abs, "uv.lock") {
+            push_unique(mut frameworks, "uv")
+        }
+    }
+
+    // 4. Rust (Cargo.toml, Tokio, Axum, Tauri)
+    let cargo = read_file_opt(abs, "Cargo.toml")
+    if !cargo.is_empty() {
+        push_unique(mut stacks, "rust")
+        if cargo.contains("tokio") {
+            push_unique(mut frameworks, "tokio")
+        }
+        if cargo.contains("axum") {
+            push_unique(mut frameworks, "axum")
+        }
+        if cargo.contains("tauri") {
+            push_unique(mut frameworks, "tauri")
+        }
+        if cargo.contains("serde") {
+            push_unique(mut frameworks, "serde")
+        }
+        if cargo.contains("[workspace]") {
+            push_unique(mut frameworks, "cargo-workspace")
+        }
+    }
+
+    // 5. Flutter / Dart (pubspec.yaml)
+    let pubspec = read_file_opt(abs, "pubspec.yaml")
+    if !pubspec.is_empty() {
+        push_unique(mut stacks, "flutter")
+        if pubspec.contains("sdk: flutter") || pubspec.contains("flutter:") {
+            push_unique(mut frameworks, "flutter")
+        } else {
+            push_unique(mut frameworks, "dart")
+        }
+        if pubspec.contains("riverpod") {
+            push_unique(mut frameworks, "riverpod")
+        }
+        if pubspec.contains("go_router") {
+            push_unique(mut frameworks, "go_router")
+        }
+        if pubspec.contains("dio") {
+            push_unique(mut frameworks, "dio")
+        }
+        if pubspec.contains("flutter_bloc") || pubspec.contains("bloc") {
+            push_unique(mut frameworks, "bloc")
+        }
+    }
+
+    if stacks.is_empty() && !has_zpkg {
+        return .None
+    }
+
+    .Some(zdoctor.model.DetectedUnit {
+        path: if rel_path.is_empty() { "." } else { rel_path.clone() },
+        stacks: stacks,
+        frameworks: frameworks,
+        has_zpkg: has_zpkg,
+        zpkg_stack: zpkg_stack,
+    })
+}
+
+priv fn scan_subprojects(root: str, rel_dir: str, depth: u64, mut units: Vec<zdoctor.model.DetectedUnit>) needs { std.sys.Fs } {
+    if depth > 3u64 {
+        return
+    }
+    let abs = if rel_dir.is_empty() {
+        root.clone()
+    } else {
+        std.path.join(root, rel_dir)
+    }
+    let entries = match try std.sys.Fs.list(abs) {
+        .Ok(es) => es,
+        .Err(_) => return,
+    }
+    for entry in entries {
+        if entry.kind != std.sys.FileKind.Dir {
+            continue
+        }
+        let name = entry.name.clone()
+        if name.starts_with(".") || zdoctor.fs_walk.is_default_skip_dir(name) {
+            continue
+        }
+        let child_rel = if rel_dir.is_empty() {
+            name.clone()
+        } else {
+            "$rel_dir/$name"
+        }
+        if detect_unit(root, child_rel) is .Some(unit) {
+            units.push(move unit)
+            // Keep scanning one level deeper inside container dirs like apps/, packages/, crates/, services/
+            if name == "apps" || name == "packages" || name == "crates" || name == "services" {
+                scan_subprojects(root, child_rel, depth + 1u64, mut units)
+            }
+        } else if depth < 2u64 {
+            scan_subprojects(root, child_rel, depth + 1u64, mut units)
+        }
+    }
+}
+
+pub fn detect_workspace(root: str) -> Vec<zdoctor.model.DetectedUnit> needs { std.sys.Fs } {
+    let units: Vec<zdoctor.model.DetectedUnit> = []
+    if detect_unit(root, ".") is .Some(root_unit) {
+        units.push(move root_unit)
+    }
+    scan_subprojects(root, "", 0u64, mut units)
+    units
+}
+
+pub fn has_stack(units: Vec<zdoctor.model.DetectedUnit>, stack: str) -> bool {
+    for u in units {
+        if u.stacks.contains(stack) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn has_framework(units: Vec<zdoctor.model.DetectedUnit>, fw: str) -> bool {
+    for u in units {
+        if u.frameworks.contains(fw) {
+            return true
+        }
+    }
+    false
+}

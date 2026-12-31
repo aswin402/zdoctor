@@ -1,0 +1,343 @@
+namespace zdoctor.reporter
+
+priv fn ansi(use_color: bool, code: str) -> str {
+    if !use_color {
+        return ""
+    }
+    "\u{1b}[$code"
+}
+
+priv fn score_bar(score: u64, width: u64) -> str {
+    let filled = (score * width) / 100u64
+    let empty = if filled >= width { 0u64 } else { width - filled }
+    let bar = std.text.repeat("━", filled)
+    let rest = std.text.repeat("─", empty)
+    "$bar$rest"
+}
+
+priv fn severity_badge(sev: str, use_color: bool) -> str {
+    let reset = ansi(use_color, "0m")
+    if sev == "critical" {
+        let c = ansi(use_color, "1;31m")
+        return "${c}CRIT${reset}"
+    }
+    if sev == "error" {
+        let c = ansi(use_color, "31m")
+        return "${c}ERR ${reset}"
+    }
+    if sev == "warning" {
+        let c = ansi(use_color, "33m")
+        return "${c}WARN${reset}"
+    }
+    let c = ansi(use_color, "36m")
+    "${c}INFO${reset}"
+}
+
+pub fn render_terminal(report: zdoctor.model.ScanReport, verbose: bool, use_color: bool) -> str {
+    let bold = ansi(use_color, "1m")
+    let dim = ansi(use_color, "2m")
+    let green = ansi(use_color, "32m")
+    let yellow = ansi(use_color, "33m")
+    let red = ansi(use_color, "31m")
+    let cyan = ansi(use_color, "36m")
+    let reset = ansi(use_color, "0m")
+
+    let out = ""
+    out.push("\n${bold}zdoctor${reset} ${dim}v${report.version} — Universal Native Blood Code Doctor${reset}\n")
+    out.push("${dim}Target: ${report.root}${reset}")
+    if !report.diff_ref.is_empty() {
+        out.push(" ${cyan}[diff: ${report.diff_ref}]${reset}")
+    }
+    if !report.baseline_path.is_empty() {
+        out.push(" ${cyan}[baseline: ${report.baseline_path}]${reset}")
+    }
+    out.push("\n\n")
+
+    // Detected stacks & frameworks
+    if report.units.is_empty() {
+        out.push("  ${dim}No framework manifests detected — ran universal & source-extension rules${reset}\n")
+    } else {
+        out.push("${bold}Detected Workspaces (${report.units.len()})${reset}\n")
+        for u in report.units {
+            let stacks_str = std.text.join(u.stacks, ", ")
+            let fw_str = if u.frameworks.is_empty() {
+                ""
+            } else {
+                let joined = std.text.join(u.frameworks, ", ")
+                " ${dim}($joined)${reset}"
+            }
+            let zpkg_tag = if u.has_zpkg { " ${cyan}[zpkg]${reset}" } else { "" }
+            out.push("  ✓ ${bold}${u.path}${reset}  [$stacks_str]$fw_str$zpkg_tag\n")
+        }
+    }
+
+    // Engines summary
+    if !report.engines.is_empty() {
+        out.push("\n${bold}Analyzers${reset}\n")
+        for e in report.engines {
+            let mark = if e.status == "ok" { "${green}✓${reset}" } else { "${dim}○${reset}" }
+            out.push("  $mark ${e.engine} ${dim}(${e.unit_path})${reset} — ${e.detail}\n")
+        }
+    }
+
+    // Diagnostics list
+    if report.diagnostics.is_empty() {
+        out.push("\n  ${green}No issues detected.${reset}\n")
+    } else {
+        out.push("\n${bold}Diagnostics (${report.diagnostics.len()})${reset}\n")
+        let shown: u64 = 0u64
+        let max_show: u64 = if verbose { 200u64 } else { 25u64 }
+        for d in report.diagnostics {
+            if shown >= max_show {
+                let rem = report.diagnostics.len() - shown
+                out.push("  ${dim}... and $rem more (use --verbose or inspect NEEDEDFIX.md)${reset}\n")
+                break
+            }
+            let badge = severity_badge(d.severity, use_color)
+            out.push("  $badge  ${bold}${d.rule_id}${reset}  ${dim}${d.file}:${d.line}:${d.column}${reset}\n")
+            out.push("        ${d.message}\n")
+            if verbose && !d.suggestion.is_empty() {
+                out.push("        ${cyan}↳ Fix:${reset} ${d.suggestion}\n")
+            }
+            shown += 1u64
+        }
+    }
+
+    // Health score box
+    let s = report.summary
+    let score_col = if s.score >= 75u64 {
+        green
+    } else if s.score >= 50u64 {
+        yellow
+    } else {
+        red
+    }
+    let meter = score_bar(s.score, 44u64)
+    let status_text = if s.passed { "${green}PASS${reset}" } else { "${red}FAIL (< ${s.threshold})${reset}" }
+
+    out.push("\n")
+    out.push("╭──────────────────────────────────────────────────────────────────────────╮\n")
+    out.push("│  ${score_col}${bold}${s.score} / 100${reset}  ${bold}${s.label}${reset}  [$status_text]\n")
+    out.push("│  ${score_col}$meter${reset}\n")
+    out.push("│  ${s.critical} critical · ${s.errors} errors · ${s.warnings} warnings · ${s.dead_code} dead code · ${s.scanned_files} files\n")
+    out.push("╰──────────────────────────────────────────────────────────────────────────╯\n")
+
+    // Category breakdown
+    let has_cat_issues = false
+    for cs in s.categories {
+        if cs.issues > 0u64 {
+            has_cat_issues = true
+        }
+    }
+    if has_cat_issues {
+        out.push("\n${bold}Category Breakdown${reset}\n")
+        for cs in s.categories {
+            if cs.issues == 0u64 {
+                continue
+            }
+            let padded = ""
+            std.text.push_pad_end(mut padded, cs.category, 14u64, std.text.Char(32u32))
+            out.push("  $padded ${cs.score}/100  ${dim}(${cs.issues} issue(s))${reset}\n")
+        }
+    }
+
+    // Top highest-impact fixes
+    if !s.top_fixes.is_empty() {
+        out.push("\n${bold}Top Priority Fixes (Highest Score Impact)${reset}\n")
+        for tf in s.top_fixes {
+            out.push("  → ${bold}${tf.rule_id}${reset} (${tf.count}x, +${tf.impact_points} pts)\n")
+            if !tf.suggestion.is_empty() {
+                out.push("    ${dim}${tf.suggestion}${reset}\n")
+            }
+        }
+    }
+
+    out
+}
+
+pub fn render_json(report: zdoctor.model.ScanReport) -> str {
+    let raw = std.json.encode<zdoctor.model.ScanReport>(report)
+    match try std.json.format_pretty(raw) {
+        .Ok(pretty) => pretty,
+        .Err(_) => raw,
+    }
+}
+
+priv fn json_escape(s: str) -> str {
+    std.json.encode<str>(s)
+}
+
+priv fn sarif_level(sev: str) -> str {
+    if sev == "critical" || sev == "error" {
+        return "error"
+    }
+    if sev == "warning" {
+        return "warning"
+    }
+    "note"
+}
+
+pub fn render_sarif(report: zdoctor.model.ScanReport) -> str {
+    let out = "{\n"
+    out.push("  \"version\": \"2.1.0\",\n")
+    out.push("  \"$$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n")
+    out.push("  \"runs\": [\n")
+    out.push("    {\n")
+    out.push("      \"tool\": {\n")
+    out.push("        \"driver\": {\n")
+    out.push("          \"name\": \"zdoctor\",\n")
+    out.push("          \"version\": ${json_escape(report.version)},\n")
+    out.push("          \"informationUri\": \"https://github.com/aswin402/zdoctor\"\n")
+    out.push("        }\n")
+    out.push("      },\n")
+    out.push("      \"results\": [\n")
+
+    let n = report.diagnostics.len()
+    for i in 0u64..n {
+        let d = report.diagnostics[i].clone()
+        let lvl = sarif_level(d.severity)
+        let full_msg = if d.suggestion.is_empty() {
+            d.message.clone()
+        } else {
+            "${d.message} — Fix: ${d.suggestion}"
+        }
+        out.push("        {\n")
+        out.push("          \"ruleId\": ${json_escape(d.rule_id)},\n")
+        out.push("          \"level\": ${json_escape(lvl)},\n")
+        out.push("          \"message\": { \"text\": ${json_escape(full_msg)} },\n")
+        out.push("          \"locations\": [\n")
+        out.push("            {\n")
+        out.push("              \"physicalLocation\": {\n")
+        out.push("                \"artifactLocation\": { \"uri\": ${json_escape(d.file)} },\n")
+        out.push("                \"region\": { \"startLine\": ${d.line}, \"startColumn\": ${d.column} }\n")
+        out.push("              }\n")
+        out.push("            }\n")
+        out.push("          ],\n")
+        out.push("          \"partialFingerprints\": { \"zdoctor/v1\": ${json_escape(d.fingerprint)} }\n")
+        if i + 1u64 < n {
+            out.push("        },\n")
+        } else {
+            out.push("        }\n")
+        }
+    }
+
+    out.push("      ]\n")
+    out.push("    }\n")
+    out.push("  ]\n")
+    out.push("}\n")
+    out
+}
+
+pub fn render_neededfix_md(report: zdoctor.model.ScanReport) -> str {
+    let s = report.summary
+    let out = "# Project Health Fix List (zdoctor)\n\n"
+    out.push("- **Health Score:** ${s.score} / 100 (${s.label})\n")
+    out.push("- **Threshold:** ${s.threshold} (passed: ${s.passed})\n")
+    out.push("- **Summary:** ${s.critical} critical, ${s.errors} errors, ${s.warnings} warnings, ${s.dead_code} dead code (${s.scanned_files} files scanned)\n")
+    if !report.units.is_empty() {
+        out.push("- **Detected Workspaces:** ")
+        let first = true
+        for u in report.units {
+            if !first {
+                out.push("; ")
+            }
+            first = false
+            let st = std.text.join(u.stacks, "+")
+            out.push("`${u.path}` ($st)")
+        }
+        out.push("\n")
+    }
+    out.push("\n")
+
+    if report.diagnostics.is_empty() {
+        out.push("No issues found. Project health is 100/100.\n")
+        return out
+    }
+
+    if !s.top_fixes.is_empty() {
+        out.push("## Highest-Impact Fixes\n\n")
+        out.push("| Rule | Severity | Count | Est. Gain | Action |\n")
+        out.push("| :--- | :--- | ---: | ---: | :--- |\n")
+        for tf in s.top_fixes {
+            out.push("| `${tf.rule_id}` | ${tf.severity} | ${tf.count} | +${tf.impact_points} pts | ${tf.suggestion} |\n")
+        }
+        out.push("\n")
+    }
+
+    out.push("## Prioritized Action Plan\n\n")
+    let idx: u64 = 0u64
+    for d in report.diagnostics {
+        idx += 1u64
+        out.push("$idx. **[${d.severity}] `${d.rule_id}`** at `${d.file}:${d.line}:${d.column}`\n")
+        out.push("   - **Problem:** ${d.message}\n")
+        if !d.suggestion.is_empty() {
+            out.push("   - **Suggested Fix:** ${d.suggestion}\n")
+        }
+        out.push("   - **Engine:** `${d.source}` · **Stack:** `${d.stack}` · **Category:** `${d.category}`\n\n")
+    }
+
+    out.push("## Verification Loop for AI Agents\n\n")
+    out.push("```bash\n")
+    out.push("# After applying fixes, verify score meets threshold:\n")
+    out.push("zdoctor ${report.root} --score\n")
+    out.push("zdoctor ${report.root} --verbose --no-md\n")
+    out.push("```\n")
+    out
+}
+
+pub fn render_agent_skill_md() -> str {
+    let s = "---\n"
+    s.push("name: zdoctor\n")
+    s.push("description: Run universal offline code health diagnostics across React, Flutter, Python, Rust, Bun, and Hono projects. Use after implementing features, before committing, or when fixing codebase regressions.\n")
+    s.push("---\n\n")
+    s.push("# zdoctor — Universal Code Health Skill\n\n")
+    s.push("## Fast Regression Check (After Edits)\n\n")
+    s.push("```bash\n")
+    s.push("zdoctor . --diff HEAD --verbose --no-md\n")
+    s.push("```\n\n")
+    s.push("## Full Triage & Fix Loop\n\n")
+    s.push("1. Run `zdoctor . --verbose` (writes `NEEDEDFIX.md` with prioritized fixes).\n")
+    s.push("2. Fix `critical` and `error` findings first, starting with the Top Priority Fixes table.\n")
+    s.push("3. For detailed guidance on any rule, run `zdoctor rules explain <rule-id>`.\n")
+    s.push("4. Re-run `zdoctor . --score` and verify the health score meets the project threshold.\n\n")
+    s.push("## Native MCP Server\n\n")
+    s.push("```json\n")
+    s.push("{\n")
+    s.push("  \"mcpServers\": {\n")
+    s.push("    \"zdoctor\": {\n")
+    s.push("      \"command\": \"zdoctor\",\n")
+    s.push("      \"args\": [\"mcp\"]\n")
+    s.push("    }\n")
+    s.push("  }\n")
+    s.push("}\n")
+    s.push("```\n")
+    s
+}
+
+pub fn render_rules_list(rules: Vec<zdoctor.model.RuleMeta>) -> str {
+    let out = "zdoctor Built-in Rules (${rules.len()})\n\n"
+    for r in rules {
+        let id_col = ""
+        std.text.push_pad_end(mut id_col, r.id, 36u64, std.text.Char(32u32))
+        let sev_col = ""
+        std.text.push_pad_end(mut sev_col, r.severity, 10u64, std.text.Char(32u32))
+        let st_col = ""
+        std.text.push_pad_end(mut st_col, r.stack, 11u64, std.text.Char(32u32))
+        out.push("  $id_col $sev_col $st_col ${r.title}\n")
+    }
+    out
+}
+
+pub fn render_rule_explain(r: zdoctor.model.RuleMeta) -> str {
+    let out = "Rule:     ${r.id}\n"
+    out.push("Stack:    ${r.stack}\n")
+    out.push("Category: ${r.category}\n")
+    out.push("Severity: ${r.severity}\n")
+    out.push("Title:    ${r.title}\n\n")
+    out.push("Why it matters:\n  ${r.why}\n\n")
+    out.push("How to fix:\n  ${r.fix}\n\n")
+    out.push("Bad:\n  ${r.bad_example}\n\n")
+    out.push("Good:\n  ${r.good_example}\n\n")
+    out.push("Inline suppress:\n  Add `zdoctor-ignore: ${r.id}` in a comment on the line.\n")
+    out
+}

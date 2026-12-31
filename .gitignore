@@ -1,0 +1,16 @@
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Local secrets (commit .env.example instead)
+.env
+.env.local
+.env.*.local
+
+# zpkg conflict rejects
+*.zpkg.rej
+.blood/
+/zdoctor
+NEEDEDFIX.md

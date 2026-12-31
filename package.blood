@@ -1,0 +1,4 @@
+Package {
+    name: "zdoctor"
+    version: "0.0.1"
+}
