@@ -181,20 +181,51 @@ pub fn handle_rpc_line(line: str) -> Option<str> needs { std.sys.Fs, std.sys.Pro
 }
 
 pub fn serve_stdio() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let all_bytes = match try std.sys.Stdio.read_all_bytes(16777216u64) {
-        .Ok(b) => b,
-        .Err(_) => return 1u8,
-    }
-    let text = match try all_bytes.to_str() {
-        .Ok(s) => s,
-        .Err(_) => return 1u8,
-    }
-    for line in text.lines() {
-        if handle_rpc_line(line) is .Some(resp) {
-            let framed = "$resp\n"
-            match try std.sys.Stdio.write_out(std.bytes.of_str(framed).view_of()) {
-                .Ok(_) => {}
-                .Err(_) => return 1u8,
+    let chunk = std.bytes.Bytes.with_capacity(4096u64)
+    let pending = ""
+
+    while true {
+        chunk.clear()
+        let nread = match try std.sys.Stdio.read_in(mut chunk) {
+            .Ok(n) => n,
+            .Err(_) => return 1u8,
+        }
+        if nread == 0u64 {
+            // Process any trailing line without newline before EOF
+            if !pending.trim().is_empty() {
+                if handle_rpc_line(pending) is .Some(resp) {
+                    let framed = "$resp\n"
+                    match try std.sys.Stdio.write_out(std.bytes.of_str(framed).view_of()) {
+                        .Ok(_) => {}
+                        .Err(_) => return 1u8,
+                    }
+                }
+            }
+            break
+        }
+
+        let piece = std.text.from_utf8_lossy(chunk.view_of())
+        pending.push(piece)
+
+        while true {
+            match try pending.find("\n") {
+                .Ok(nl) => {
+                    let line = pending[0u64..nl].clone()
+                    let rest = if nl + 1u64 < pending.len() {
+                        pending[(nl + 1u64)..pending.len()].clone()
+                    } else {
+                        ""
+                    }
+                    pending = rest
+                    if handle_rpc_line(line) is .Some(resp) {
+                        let framed = "$resp\n"
+                        match try std.sys.Stdio.write_out(std.bytes.of_str(framed).view_of()) {
+                            .Ok(_) => {}
+                            .Err(_) => return 1u8,
+                        }
+                    }
+                }
+                .Err(_) => break,
             }
         }
     }
