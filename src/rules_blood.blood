@@ -1,0 +1,132 @@
+namespace zdoctor.rules_blood
+
+pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnostic> {
+    let diags: Vec<zdoctor.model.Diagnostic> = []
+    let rel = sf.rel_path.clone()
+    if !rel.ends_with(".blood") || zdoctor.rules_util.is_test_path(rel) {
+        return diags
+    }
+    if rel == "package.blood" || rel.ends_with("/package.blood") || rel == "workspace.blood" || rel.ends_with("/workspace.blood") {
+        return diags
+    }
+
+    let is_network_or_rpc = rel.contains("mcp")
+        || rel.contains("http")
+        || rel.contains("server")
+        || rel.contains("api")
+        || rel.contains("handler")
+        || rel.contains("route")
+
+    let lines = sf.lines
+    let total = lines.len()
+    let i: u64 = 0u64
+    while i < total {
+        let raw_line = lines[i].clone()
+        let line_no = i + 1u64
+        let t_raw = raw_line.trim()
+
+        if t_raw.is_empty() || t_raw.starts_with("//") {
+            i += 1u64
+            continue
+        }
+
+        let masked = zdoctor.rules_util.mask_code_line(raw_line, false)
+        let t = masked.trim()
+
+        // 1. Disallowed C-style /* block comments in Blood
+        if t.contains("/*") && !zdoctor.rules_util.has_inline_disable(raw_line, "blood/block-comment-syntax") {
+            diags.push(zdoctor.model.make_diag(
+                "blood/block-comment-syntax",
+                "blood",
+                "correctness",
+                "error",
+                rel,
+                line_no,
+                zdoctor.rules_util.line_col_of(masked, "/*"),
+                "Block comment `/* ... */` is rejected by the Blood compiler",
+                "Use `//` or `///` line comments instead of `/* ... */`",
+                "zdoctor",
+                raw_line,
+            ))
+        }
+
+        // 2. Leftover dbg(...) calls in production Blood modules
+        if zdoctor.rules_util.contains_call(t, "dbg") && !zdoctor.rules_util.has_inline_disable(raw_line, "blood/dbg-leftover") {
+            diags.push(zdoctor.model.make_diag(
+                "blood/dbg-leftover",
+                "blood",
+                "style",
+                "warning",
+                rel,
+                line_no,
+                zdoctor.rules_util.line_col_of(masked, "dbg("),
+                "Debug `dbg(...)` call left in non-test Blood module (banned in external deps)",
+                "Remove `dbg(...)` or use `std.sys.Stdio.eprintln` / `pkg/log`",
+                "zdoctor",
+                raw_line,
+            ))
+        }
+
+        // 3. Undocumented std.Unsafe usage
+        if t.contains("std.Unsafe") && !raw_line.contains("SAFETY:") {
+            let prev_safety = if i > 0u64 { lines[i - 1u64].contains("SAFETY:") } else { false }
+            if !prev_safety && !zdoctor.rules_util.has_inline_disable(raw_line, "blood/unsafe-undocumented") {
+                diags.push(zdoctor.model.make_diag(
+                    "blood/unsafe-undocumented",
+                    "blood",
+                    "security",
+                    "error",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(masked, "std.Unsafe"),
+                    "`std.Unsafe` capability used without a `// SAFETY:` invariant comment",
+                    "Document the memory/FFI safety invariants in a `// SAFETY: ...` comment immediately above",
+                    "zdoctor",
+                    raw_line,
+                ))
+            }
+        }
+
+        // 4. Unseeded Map.new() in network/HTTP/MCP/server modules (HashDoS pitfall)
+        if is_network_or_rpc && t.contains("Map.new(") && !t.contains("SecureMap") {
+            if !zdoctor.rules_util.has_inline_disable(raw_line, "blood/unseeded-map-untrusted") {
+                diags.push(zdoctor.model.make_diag(
+                    "blood/unseeded-map-untrusted",
+                    "blood",
+                    "security",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(masked, "Map.new("),
+                    "Unseeded `Map.new()` used in server/RPC code (not HashDoS-resistant for untrusted keys)",
+                    "Use `std.SecureMap` when storing untrusted external keys",
+                    "zdoctor",
+                    raw_line,
+                ))
+            }
+        }
+
+        // 5. Silent catch-all swallowing failures: catch { _ => () } or catch { _ => {} }
+        if (t.contains("catch { _ => () }") || t.contains("catch { _ => {} }"))
+            && !zdoctor.rules_util.has_inline_disable(raw_line, "blood/bare-catch-swallow")
+        {
+            diags.push(zdoctor.model.make_diag(
+                "blood/bare-catch-swallow",
+                "blood",
+                "correctness",
+                "warning",
+                rel,
+                line_no,
+                zdoctor.rules_util.line_col_of(masked, "catch"),
+                "Catch-all arm silently swallows failures without handling or logging",
+                "Match specific error variants or propagate with `?` / handle explicitly",
+                "zdoctor",
+                raw_line,
+            ))
+        }
+
+        i += 1u64
+    }
+
+    diags
+}

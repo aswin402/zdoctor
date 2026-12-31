@@ -47,6 +47,7 @@ pub fn is_supported_source_ext(path: str) -> bool {
         || path.ends_with(".py")
         || path.ends_with(".rs")
         || path.ends_with(".dart")
+        || path.ends_with(".blood")
         || path.ends_with(".yml")
         || path.ends_with(".yaml")
         || path.ends_with("package.json")
@@ -55,6 +56,8 @@ pub fn is_supported_source_ext(path: str) -> bool {
         || path.ends_with("pyproject.toml")
         || path.ends_with("pubspec.yaml")
         || path.ends_with("bunfig.toml")
+        || path.ends_with("package.blood")
+        || path.ends_with("workspace.blood")
         || path.ends_with("zpkg.json")
         || path.ends_with(".env")
 }
@@ -65,19 +68,28 @@ pub fn should_ignore_path(rel_path: str, ignore_patterns: Vec<str>) -> bool {
         if pat.is_empty() || pat.starts_with("#") {
             continue
         }
-        let cleaned = if pat.ends_with("/") {
-            pat[0u64..(pat.len() - 1u64)].clone()
+        let root_anchored = pat.starts_with("/")
+        let no_lead = if root_anchored {
+            pat[1u64..pat.len()].clone()
         } else {
             pat.clone()
+        }
+        let cleaned = if no_lead.ends_with("/") {
+            no_lead[0u64..(no_lead.len() - 1u64)].clone()
+        } else {
+            no_lead
         }
         if cleaned.is_empty() {
             continue
         }
-        if rel_path == cleaned
+        if root_anchored {
+            if rel_path == cleaned || rel_path.starts_with("$cleaned/") {
+                return true
+            }
+        } else if rel_path == cleaned
             || rel_path.starts_with("$cleaned/")
             || rel_path.contains("/$cleaned/")
             || rel_path.ends_with("/$cleaned")
-            || rel_path.contains(cleaned)
         {
             return true
         }

@@ -1,6 +1,6 @@
 namespace zdoctor.cli
 
-pub const VERSION: str = "0.0.1"
+pub const VERSION: str = "0.1.0"
 
 priv fn write_out_text(s: str) needs { std.sys.Stdio } {
     match try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) {
@@ -15,7 +15,7 @@ priv fn write_line(s: str) needs { std.sys.Stdio } {
 
 priv fn print_help() needs { std.sys.Stdio } {
     let h = "zdoctor v$VERSION — Universal Native Blood Code Health Doctor\n"
-    h.push("Stacks: React · Flutter · Python · Rust · Bun · Hono (+ Universal & zpkg)\n\n")
+    h.push("Stacks: React · Flutter · Python · Rust · Bun · Hono · Blood (+ Universal & zpkg)\n\n")
     h.push("USAGE:\n")
     h.push("  zdoctor [PATH] [OPTIONS]           Scan workspace & score health (0-100)\n")
     h.push("  zdoctor scan [PATH] [OPTIONS]      Explicit scan subcommand\n")
@@ -30,10 +30,12 @@ priv fn print_help() needs { std.sys.Stdio } {
     h.push("  --score                            Print only the 0-100 integer score\n")
     h.push("  --format terminal|json|sarif|md    Output format (default: terminal)\n")
     h.push("  --output PATH                      Write rendered report to file\n")
-    h.push("  --diff [REF]                       Scope to git-changed files (default: HEAD)\n")
+    h.push("  --diff [REF]                       Scope to git-changed files/hunks (default: HEAD)\n")
+    h.push("  --scope files|lines|contextual     Granularity for --diff (default: files)\n")
+    h.push("  --fix                              Apply safe auto-fixes and report score delta\n")
     h.push("  --baseline FILE                    Report only new findings vs saved JSON report\n")
     h.push("  --threshold N                      Minimum passing score (default: 75)\n")
-    h.push("  --stack NAME                       Only scan one stack (react|flutter|python|rust|bun|hono)\n")
+    h.push("  --stack NAME                       Only scan one stack (react|flutter|python|rust|bun|hono|blood)\n")
     h.push("  --no-external                      Run built-in Blood rules only (ultra-fast)\n")
     h.push("  --no-lint / --no-types             Disable lint or type-checking passes\n")
     h.push("  --no-dead-code / --no-security     Disable dead-code or security/CVE passes\n")
@@ -184,6 +186,7 @@ priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio
     let opts = zdoctor.scanner.default_scan_options(".")
     let verbose = false
     let score_only = false
+    let do_fix = false
     let format = "terminal"
     let output_path = ""
     let use_color = true
@@ -197,6 +200,8 @@ priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio
             verbose = true
         } else if a == "--score" {
             score_only = true
+        } else if a == "--fix" {
+            do_fix = true
         } else if a == "--no-external" {
             opts.no_external = true
         } else if a == "--no-lint" {
@@ -218,6 +223,13 @@ priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio
         } else if a == "--format" && i + 1u64 < n {
             i += 1u64
             format = args[i].clone()
+        } else if a == "--scope" && i + 1u64 < n {
+            i += 1u64
+            opts.diff_scope = args[i].clone()
+            opts.use_diff = true
+            if opts.diff_ref.is_empty() {
+                opts.diff_ref = "HEAD"
+            }
         } else if a == "--output" && i + 1u64 < n {
             i += 1u64
             output_path = args[i].clone()
@@ -257,7 +269,26 @@ priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio
         i += 1u64
     }
 
+    let before_score: Option<u64> = .None
+    let fix_summary_opt: Option<zdoctor.fixer.FixSummary> = .None
+    if do_fix {
+        let pre_report = zdoctor.scanner.scan_workspace(opts)
+        before_score = .Some(pre_report.summary.score)
+        let cfg = zdoctor.config.load_config(opts.root)
+        let fix_res = zdoctor.fixer.apply_safe_fixes(opts.root, cfg, pre_report.units, opts.no_external)
+        fix_summary_opt = .Some(move fix_res)
+    }
+
     let report = zdoctor.scanner.scan_workspace(opts)
+
+    if !score_only && format == "terminal" {
+        if fix_summary_opt is .Some(fs) {
+            let b = before_score ?? report.summary.score
+            let a_score = report.summary.score
+            let delta = if a_score >= b { "+${a_score - b}" } else { "-${b - a_score}" }
+            write_line("Auto-fix: ${fs.files_modified} file(s) updated (${fs.route_paths_fixed} route paths, ${fs.target_blank_fixed} target=_blank, ${fs.bun_ci_fixed} bun CI) · Score $b -> $a_score ($delta pts)")
+        }
+    }
 
     // Write NEEDEDFIX.md unless suppressed or in --score mode
     if !opts.no_md && !score_only && format == "terminal" {

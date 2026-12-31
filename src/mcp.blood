@@ -26,9 +26,9 @@ priv fn tool_text_result(text: str, is_error: bool) -> str {
 
 priv fn tools_list_json() -> str {
     let s = "{\"tools\":["
-    s.push("{\"name\":\"zdoctor_scan\",\"description\":\"Scan a polyglot project (React, Flutter, Python, Rust, Bun, Hono) and return a 0-100 offline health score, category breakdown, top fixes, and diagnostics JSON.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Target directory path (default '.')\"},\"external\":{\"type\":\"boolean\",\"description\":\"Run external native linters/type-checkers if installed (default true)\"},\"stack\":{\"type\":\"string\",\"description\":\"Optional stack filter: react, flutter, python, rust, bun, hono\"},\"diff_ref\":{\"type\":\"string\",\"description\":\"Optional git ref to scope findings to changed files\"},\"threshold\":{\"type\":\"integer\",\"description\":\"Minimum health score threshold (default 75)\"}}}},")
+    s.push("{\"name\":\"zdoctor_scan\",\"description\":\"Scan a polyglot project (React, Flutter, Python, Rust, Bun, Hono, Blood) and return a 0-100 offline health score, category breakdown, top fixes, and diagnostics JSON.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Target directory path (default '.')\"},\"external\":{\"type\":\"boolean\",\"description\":\"Run external native linters/type-checkers if installed (default true)\"},\"stack\":{\"type\":\"string\",\"description\":\"Optional stack filter: react, flutter, python, rust, bun, hono, blood\"},\"diff_ref\":{\"type\":\"string\",\"description\":\"Optional git ref to scope findings to changed files/hunks\"},\"diff_scope\":{\"type\":\"string\",\"description\":\"Granularity for diff_ref: files, lines, or contextual\"},\"threshold\":{\"type\":\"integer\",\"description\":\"Minimum health score threshold (default 75)\"}}}},")
     s.push("{\"name\":\"zdoctor_detect\",\"description\":\"Detect all frameworks, languages, monorepo subprojects, and zpkg metadata in a directory.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Target directory path (default '.')\"}}}},")
-    s.push("{\"name\":\"zdoctor_rules\",\"description\":\"List built-in zdoctor diagnostic rules, optionally filtered by stack.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stack\":{\"type\":\"string\",\"description\":\"Optional stack: all, universal, react, flutter, python, rust, bun, hono\"}}}},")
+    s.push("{\"name\":\"zdoctor_rules\",\"description\":\"List built-in zdoctor diagnostic rules, optionally filtered by stack.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stack\":{\"type\":\"string\",\"description\":\"Optional stack: all, universal, react, flutter, python, rust, bun, hono, blood\"}}}},")
     s.push("{\"name\":\"zdoctor_explain\",\"description\":\"Explain a built-in zdoctor rule ID with rationale, bad/good examples, and fix recipe.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"rule_id\":{\"type\":\"string\",\"description\":\"Rule identifier such as hono/unvalidated-req-json or fastapi/missing-await\"}},\"required\":[\"rule_id\"]}}")
     s.push("]}")
     s
@@ -43,6 +43,7 @@ priv fn handle_tool_call(params: std.json.Value) -> str needs { std.sys.Fs, std.
         let external = true
         let stack = ""
         let diff_ref = ""
+        let diff_scope = "files"
         let thresh_opt: Option<u64> = .None
 
         if has_args {
@@ -59,6 +60,9 @@ priv fn handle_tool_call(params: std.json.Value) -> str needs { std.sys.Fs, std.
                 if args.get_view("diff_ref") is .Some(dv) {
                     diff_ref = dv.as_str() ?? ""
                 }
+                if args.get_view("diff_scope") is .Some(dsv) {
+                    diff_scope = dsv.as_str() ?? "files"
+                }
                 if args.get_view("threshold") is .Some(tv) {
                     thresh_opt = tv.as_u64()
                 }
@@ -68,6 +72,7 @@ priv fn handle_tool_call(params: std.json.Value) -> str needs { std.sys.Fs, std.
         let opts = zdoctor.scanner.default_scan_options(path)
         opts.no_external = !external
         opts.stack_filter = stack
+        opts.diff_scope = diff_scope
         opts.threshold_override = thresh_opt
         if !diff_ref.is_empty() {
             opts.use_diff = true

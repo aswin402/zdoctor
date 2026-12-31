@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Blood Test, Check, Lint & Self-Dogfood
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Clang 18
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18
+          echo "BLOOD_CC=clang-18" >> "$GITHUB_ENV"
+
+      - name: Install Blood v0.0.24
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Run Blood test suite, type check, and lint
+        run: |
+          blood --version
+          blood test
+          blood check
+          blood lint
+
+      - name: Build portable native zdoctor binary
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build zdoctor.main -o ./zdoctor
+          ./zdoctor --version
+          ls -lh ./zdoctor
+
+      - name: Dogfood zdoctor on itself
+        run: |
+          ./zdoctor . --verbose --no-md --no-color

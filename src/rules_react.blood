@@ -32,7 +32,9 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile, is_nextjs: bool) -> Vec<zdocto
             i += 1u64
             continue
         }
-        let t = line.trim()
+        let raw_t = line.trim()
+        let masked = zdoctor.rules_util.mask_code_line(line, false)
+        let t = masked.trim()
 
         // Track useEffect blocks via brace balance for fetch & missing-cleanup rules
         if t.contains("useEffect(") {
@@ -148,7 +150,7 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile, is_nextjs: bool) -> Vec<zdocto
         }
 
         // 3. target="_blank" without rel="noopener"
-        if is_jsx && (t.contains("target=\"_blank\"") || t.contains("target='_blank'")) && !t.contains("noopener") {
+        if is_jsx && (raw_t.contains("target=\"_blank\"") || raw_t.contains("target='_blank'")) && !raw_t.contains("noopener") {
             if !zdoctor.rules_util.has_inline_disable(line, "react/target-blank-noopener") {
                 diags.push(zdoctor.model.make_diag(
                     "react/target-blank-noopener",

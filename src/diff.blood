@@ -1,10 +1,76 @@
 namespace zdoctor.diff
 
+@derive(std.Eq, Copy)
+pub struct LineRange {
+    start: u64
+    end: u64
+}
+
+pub const CONTEXTUAL_WINDOW_LINES: u64 = 15u64
+
+pub fn parse_hunk_new_range(header: str) -> Option<LineRange> {
+    // Parse `@@ -old_start,old_count +new_start,new_count @@`
+    let plus_idx = match try header.find("+") {
+        .Ok(i) => i,
+        .Err(_) => return .None,
+    }
+    let after = header[(plus_idx + 1u64)..header.len()].clone()
+    let end_idx = match try after.find(" ") {
+        .Ok(i) => i,
+        .Err(_) => after.len(),
+    }
+    let token = after[0u64..end_idx].clone()
+    let parts = token.split(",")
+    let start_opt: Option<u64> = try std.num.parse_u64(parts[0u64].trim())
+    let .Some(start) = start_opt else {
+        return .None
+    }
+    let count: u64 = if parts.len() >= 2u64 {
+        let c_opt: Option<u64> = try std.num.parse_u64(parts[1u64].trim())
+        c_opt ?? 1u64
+    } else {
+        1u64
+    }
+    if count == 0u64 {
+        // Pure deletion hunk at `start`: anchor the single neighboring line
+        let anchor = if start == 0u64 { 1u64 } else { start }
+        return .Some(LineRange { start: anchor, end: anchor })
+    }
+    .Some(LineRange {
+        start: start,
+        end: start + count - 1u64,
+    })
+}
+
+pub fn parse_unified_diff_hunks(diff_text: str) -> Map<str, Vec<LineRange>> {
+    let result: Map<str, Vec<LineRange>> = Map.new()
+    let current_file = ""
+
+    for line in diff_text.lines() {
+        if line.starts_with("+++ b/") {
+            current_file = line[6u64..line.len()].trim()
+            continue
+        }
+        if line.starts_with("+++ /dev/null") {
+            current_file = ""
+            continue
+        }
+        if line.starts_with("@@ ") && !current_file.is_empty() {
+            if parse_hunk_new_range(line) is .Some(rng) {
+                let existing = result.lookup(current_file) ?? []
+                existing.push(rng)
+                result.insert(current_file.clone(), existing)
+            }
+        }
+    }
+
+    result
+}
+
 pub fn changed_files_from_git(root: str, diff_ref: str) -> Set<str> needs { std.sys.Process } {
     let files: Set<str> = Set.new()
     let target_ref = if diff_ref.is_empty() { "HEAD" } else { diff_ref.clone() }
 
-    // Modified/added tracked files vs diff_ref
     let diff_out = zdoctor.engines.run_cmd("git", ["diff", "--name-only", target_ref], root)
     if diff_out.found {
         for line in diff_out.stdout.lines() {
@@ -15,7 +81,6 @@ pub fn changed_files_from_git(root: str, diff_ref: str) -> Set<str> needs { std.
         }
     }
 
-    // Also include staged changes & untracked files so local pre-commit works seamlessly
     let staged_out = zdoctor.engines.run_cmd("git", ["diff", "--cached", "--name-only"], root)
     if staged_out.found {
         for line in staged_out.stdout.lines() {
@@ -39,6 +104,40 @@ pub fn changed_files_from_git(root: str, diff_ref: str) -> Set<str> needs { std.
     files
 }
 
+pub fn changed_hunks_from_git(root: str, diff_ref: str) -> Map<str, Vec<LineRange>> needs { std.sys.Process } {
+    let target_ref = if diff_ref.is_empty() { "HEAD" } else { diff_ref.clone() }
+    let diff_out = zdoctor.engines.run_cmd("git", ["diff", "-U0", target_ref], root)
+    let hunks = if diff_out.found {
+        parse_unified_diff_hunks(diff_out.stdout)
+    } else {
+        Map.new()
+    }
+
+    // Untracked files are entirely new: mark full line range 1..MAX
+    let untracked_out = zdoctor.engines.run_cmd("git", ["ls-files", "--others", "--exclude-standard"], root)
+    if untracked_out.found {
+        for line in untracked_out.stdout.lines() {
+            let t = line.trim()
+            if !t.is_empty() {
+                hunks.insert(t, [LineRange { start: 1u64, end: 1000000u64 }])
+            }
+        }
+    }
+
+    hunks
+}
+
+pub fn line_matches_hunks(line_no: u64, ranges: Vec<LineRange>, margin: u64) -> bool {
+    for r in ranges {
+        let lo = if r.start > margin { r.start - margin } else { 1u64 }
+        let hi = r.end + margin
+        if line_no >= lo && line_no <= hi {
+            return true
+        }
+    }
+    false
+}
+
 pub fn filter_by_changed_files(
     diagnostics: Vec<zdoctor.model.Diagnostic>,
     changed: Set<str>,
@@ -46,6 +145,33 @@ pub fn filter_by_changed_files(
     let out: Vec<zdoctor.model.Diagnostic> = []
     for d in diagnostics {
         if changed.contains(d.file) {
+            out.push(d.clone())
+        }
+    }
+    out
+}
+
+pub fn filter_by_diff_scope(
+    diagnostics: Vec<zdoctor.model.Diagnostic>,
+    changed_files: Set<str>,
+    hunks: Map<str, Vec<LineRange>>,
+    scope: str,
+) -> Vec<zdoctor.model.Diagnostic> {
+    if scope == "files" || scope.is_empty() {
+        return filter_by_changed_files(diagnostics, changed_files)
+    }
+    let margin: u64 = if scope == "contextual" {
+        CONTEXTUAL_WINDOW_LINES
+    } else {
+        0u64
+    }
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for d in diagnostics {
+        if hunks.lookup(d.file) is .Some(ranges) {
+            if line_matches_hunks(d.line, ranges, margin) {
+                out.push(d.clone())
+            }
+        } else if changed_files.contains(d.file) && d.line <= 1u64 {
             out.push(d.clone())
         }
     }

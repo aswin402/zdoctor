@@ -36,7 +36,7 @@ pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
         "Hardcoded secret or API token in source code",
         "Credentials committed to source leak into git history, build logs, and client bundles.",
         "Load the secret from an environment variable or secret manager (e.g. process.env, os.getenv, std::env::var).",
-        "const SECRET_KEY = \"sk_live_99a8b7c6d5e4f3\"",
+        "const SECRET_KEY = \"sk_live_99a8b7c6d5e4f3\"", // zdoctor-ignore: universal/hardcoded-secret
         "const SECRET_KEY = process.env.SECRET_KEY ?? \"\"",
     ))
     out.push(rule(
@@ -47,7 +47,7 @@ pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
         "PEM private key block embedded in repository",
         "Private keys in source allow immediate impersonation or decryption if the repo is exposed.",
         "Remove the key from source, rotate it immediately, and mount it via runtime secrets.",
-        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----", // zdoctor-ignore: universal/private-key-material
         "Read key material from a mounted secret file or KMS at runtime.",
     ))
     out.push(rule(
@@ -80,7 +80,7 @@ pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
         "Unresolved FIXME or HACK marker",
         "FIXME and HACK markers indicate known broken workarounds left behind in production code.",
         "Resolve the underlying issue or track it in an issue tracker with a concrete removal plan.",
-        "// FIXME: race condition under load",
+        "// FIXME: race condition under load", // zdoctor-ignore: universal/fixme-hack-debt
         "Fix the synchronization bug and remove the FIXME comment.",
     ))
     out.push(rule(
@@ -93,6 +93,17 @@ pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
         "Run `zpkg docs sync` or restore zdocs/INDEX.md.",
         "zpkg.json present without zdocs/",
         "zpkg.json paired with zdocs/INDEX.md",
+    ))
+    out.push(rule(
+        "universal/zpkg-stack-tool-drift",
+        "universal",
+        "architecture",
+        "warning",
+        "Conflicting linter config alongside zpkg standardized stack",
+        "Adding ESLint configs into a Biome-standardized zpkg stack creates duplicate rules and CI friction.",
+        "Remove the conflicting config or standardize on the stack's declared formatter/linter in zdocs/.",
+        "zpkg.json (hono-api / Biome) + .eslintrc.json",
+        "zpkg.json (hono-api / Biome) + biome.json",
     ))
 
     // --- Python / FastAPI (13) ---
@@ -297,6 +308,28 @@ pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
         "logger.info({ userId: id }, \"created user\")",
     ))
     out.push(rule(
+        "hono/drizzle-raw-sql",
+        "hono",
+        "security",
+        "critical",
+        "Interpolated template passed into Drizzle sql.raw()",
+        "Building raw SQL strings with template interpolation opens direct SQL injection vulnerabilities.",
+        r#"Use parameterized Drizzle `sql` tagged templates instead of `sql.raw()` with `${...}`."#,
+        r#"db.execute(sql.raw(`SELECT * FROM users WHERE id = ${id}`))"#,
+        r#"db.execute(sql`SELECT * FROM users WHERE id = ${id}`)"#,
+    ))
+    out.push(rule(
+        "hono/detached-controller-breaks-rpc",
+        "hono",
+        "architecture",
+        "warning",
+        "Detached `(c: Context)` handler breaks Hono RPC type inference",
+        "Extracting Express-style controller functions with loose `Context` erases path and validator types for `hc<AppType>`.",
+        "Keep handlers inline on chained `new Hono().get(...)` or use `createFactory().createHandlers(...)`.",
+        "export const getUser = (c: Context) => c.json({ ok: true })",
+        "const app = new Hono().get(\"/users/:id\", (c) => c.json({ id: c.req.param(\"id\") }))",
+    ))
+    out.push(rule(
         "bun/sync-fs-in-server",
         "bun",
         "performance",
@@ -498,6 +531,28 @@ pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
         "pubspec.yaml without analysis_options.yaml",
         "analysis_options.yaml -> include: package:flutter_lints/flutter.yaml",
     ))
+    out.push(rule(
+        "flutter/riverpod-read-in-build",
+        "flutter",
+        "correctness",
+        "error",
+        "Riverpod ref.read() called directly inside Widget build()",
+        "Using ref.read() in build() never subscribes to provider updates, causing stale UI.",
+        "Use `ref.watch()` inside `build()` and reserve `ref.read()` for event callbacks.",
+        "Widget build(BuildContext context, WidgetRef ref) { final n = ref.read(counterProvider); ... }",
+        "Widget build(BuildContext context, WidgetRef ref) { final n = ref.watch(counterProvider); ... }",
+    ))
+    out.push(rule(
+        "flutter/riverpod-watch-in-callback",
+        "flutter",
+        "correctness",
+        "error",
+        "Riverpod ref.watch() called inside an event callback",
+        "Calling ref.watch() inside onPressed/onTap/onChanged causes illegal subscriptions and runtime errors.",
+        "Use `ref.read()` inside button and event callbacks.",
+        "onPressed: () => ref.watch(counterProvider.notifier).increment()",
+        "onPressed: () => ref.read(counterProvider.notifier).increment()",
+    ))
 
     // --- Rust (6) ---
     out.push(rule(
@@ -565,6 +620,63 @@ pub fn all_rules() -> Vec<zdoctor.model.RuleMeta> {
         "Specify an explicit SemVer range (e.g., `serde = \"1.0\"`).",
         "serde = \"*\"",
         "serde = \"1.0\"",
+    ))
+
+    // --- Blood (5) ---
+    out.push(rule(
+        "blood/block-comment-syntax",
+        "blood",
+        "correctness",
+        "error",
+        "C-style /* ... */ block comment in Blood source",
+        "Blood strictly forbids `/* */` block comments and rejects them at parse time.",
+        "Use `//` or `///` line comments instead.",
+        "/* note */",
+        "// note",
+    ))
+    out.push(rule(
+        "blood/dbg-leftover",
+        "blood",
+        "style",
+        "warning",
+        "Leftover dbg(...) call in non-test Blood module",
+        "dbg() writes directly to stderr and is refused by Blood in external package dependencies.",
+        "Remove dbg() or use structured logging / `std.sys.Stdio.eprintln`.",
+        "dbg(state)",
+        "std.sys.Stdio.eprintln(\"state updated\")",
+    ))
+    out.push(rule(
+        "blood/unsafe-undocumented",
+        "blood",
+        "security",
+        "error",
+        "std.Unsafe capability used without // SAFETY: comment",
+        "Undocumented unsafe capabilities hinder soundness audits and FFI safety verification.",
+        "Add a `// SAFETY: ...` comment immediately above explaining why invariants hold.",
+        "provide { std.Unsafe } { raw_call() }",
+        "// SAFETY: pointer alignment and lifetime verified by caller\nprovide { std.Unsafe } { raw_call() }",
+    ))
+    out.push(rule(
+        "blood/unseeded-map-untrusted",
+        "blood",
+        "security",
+        "warning",
+        "Unseeded Map.new() used in server/RPC Blood module",
+        "Blood's prelude Map is unseeded and vulnerable to HashDoS on untrusted external keys.",
+        "Use `std.SecureMap` when keying by untrusted network/RPC input.",
+        "let m: Map<str, u64> = Map.new()",
+        "let m: std.SecureMap<str, u64> = std.SecureMap.new()",
+    ))
+    out.push(rule(
+        "blood/bare-catch-swallow",
+        "blood",
+        "correctness",
+        "warning",
+        "Catch-all arm silently swallows Blood failures",
+        "Dropping failures with `catch { _ => () }` hides runtime errors and triggers Blood SilentCatch warnings.",
+        "Match concrete error variants explicitly or propagate with `?`.",
+        "try { work()? } catch { _ => () }",
+        "try { work()? } catch { std.sys.IoError { .. } => fallback }",
     ))
 
     out

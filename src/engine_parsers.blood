@@ -1,0 +1,667 @@
+namespace zdoctor.engines
+
+priv fn rel_to_root(root_prefix: str, path: str) -> str {
+    let cleaned = path.trim()
+    let norm = if cleaned.starts_with("./") {
+        cleaned[2u64..cleaned.len()].clone()
+    } else {
+        cleaned.clone()
+    }
+    if root_prefix == "." || root_prefix.is_empty() {
+        return norm
+    }
+    if norm.starts_with("$root_prefix/") {
+        return norm
+    }
+    "$root_prefix/$norm"
+}
+
+priv fn strip_abs_prefix(abs_dir: str, file_path: str) -> str {
+    let with_slash = if abs_dir.ends_with("/") {
+        abs_dir.clone()
+    } else {
+        "$abs_dir/"
+    }
+    if file_path.starts_with(with_slash) {
+        return file_path[with_slash.len()..file_path.len()].clone()
+    }
+    file_path.clone()
+}
+
+pub fn parse_ruff_json(stdout: str, unit_path: str, unit_abs: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    if stdout.trim().is_empty() {
+        return out
+    }
+    let val = match try std.json.Value.parse(stdout) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    if !val.is_array() {
+        return out
+    }
+    let n = val.len()
+    for i in 0u64..n {
+        let .Some(item) = val.at_view(i) else { continue }
+        let code = if item.get_view("code") is .Some(cv) { cv.as_str() ?? "unknown" } else { "unknown" }
+        let msg = if item.get_view("message") is .Some(mv) { mv.as_str() ?? "" } else { "" }
+        let raw_file = if item.get_view("filename") is .Some(fv) { fv.as_str() ?? "" } else { "" }
+        let rel = rel_to_root(unit_path, strip_abs_prefix(unit_abs, raw_file))
+        let row: u64 = 1u64
+        let col: u64 = 1u64
+        if item.get_view("location") is .Some(loc) {
+            if loc.get_view("row") is .Some(rv) {
+                row = rv.as_u64() ?? 1u64
+            }
+            if loc.get_view("column") is .Some(cv2) {
+                col = cv2.as_u64() ?? 1u64
+            }
+        }
+        let sev = if code.starts_with("E9") || code.starts_with("F8") || code.starts_with("S") || code.starts_with("B") {
+            "error"
+        } else {
+            "warning"
+        }
+        let cat = if code.starts_with("S") { "security" } else { "correctness" }
+        out.push(zdoctor.model.make_diag(
+            "ruff/$code",
+            "python",
+            cat,
+            sev,
+            rel,
+            row,
+            col,
+            msg,
+            "Fix ruff/$code or run `ruff check --fix`",
+            "ruff",
+            "$code:$msg",
+        ))
+    }
+    out
+}
+
+pub fn parse_mypy_output(stdout: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.contains(": error:") && !t.contains(": warning:") {
+            continue
+        }
+        let parts = t.split(":")
+        if parts.len() < 4u64 {
+            continue
+        }
+        let file = rel_to_root(unit_path, parts[0u64])
+        let row = std.num.parse_u64(parts[1u64].trim()) ?? 1u64
+        let col = std.num.parse_u64(parts[2u64].trim()) ?? 1u64
+        let sev = if t.contains(": error:") { "error" } else { "warning" }
+        let msg = if parts.len() >= 5u64 { parts[4u64].trim() } else { parts[3u64].trim() }
+        out.push(zdoctor.model.make_diag(
+            "mypy/type-error",
+            "python",
+            "types",
+            sev,
+            file,
+            row,
+            col,
+            msg,
+            "Resolve the static type mismatch reported by mypy",
+            "mypy",
+            t,
+        ))
+    }
+    out
+}
+
+pub fn parse_vulture_output(stdout: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.contains("unused ") {
+            continue
+        }
+        let parts = t.split(":")
+        if parts.len() < 3u64 {
+            continue
+        }
+        let file = rel_to_root(unit_path, parts[0u64])
+        let row = std.num.parse_u64(parts[1u64].trim()) ?? 1u64
+        let msg = parts[2u64].trim()
+        out.push(zdoctor.model.make_diag(
+            "vulture/dead-code",
+            "python",
+            "dead-code",
+            "warning",
+            file,
+            row,
+            1u64,
+            msg,
+            "Remove unused symbol or add to whitelist if invoked dynamically",
+            "vulture",
+            t,
+        ))
+    }
+    out
+}
+
+pub fn parse_pip_audit_json(stdout: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    if stdout.trim().is_empty() {
+        return out
+    }
+    let val = match try std.json.Value.parse(stdout) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let .Some(deps) = val.get_view("dependencies") else {
+        return out
+    }
+    if !deps.is_array() {
+        return out
+    }
+    let file_ref = rel_to_root(unit_path, "pyproject.toml")
+    let n = deps.len()
+    for i in 0u64..n {
+        let .Some(dep) = deps.at_view(i) else { continue }
+        let pkg_name = if dep.get_view("name") is .Some(nv) { nv.as_str() ?? "package" } else { "package" }
+        let ver = if dep.get_view("version") is .Some(vv) { vv.as_str() ?? "" } else { "" }
+        let .Some(vulns) = dep.get_view("vulns") else { continue }
+        if !vulns.is_array() {
+            continue
+        }
+        let vn = vulns.len()
+        for j in 0u64..vn {
+            let .Some(v) = vulns.at_view(j) else { continue }
+            let vid = if v.get_view("id") is .Some(iv) { iv.as_str() ?? "CVE" } else { "CVE" }
+            let desc = if v.get_view("description") is .Some(dv) { dv.as_str() ?? "Known vulnerability" } else { "Known vulnerability" }
+            out.push(zdoctor.model.make_diag(
+                "pip-audit/$vid",
+                "python",
+                "dependencies",
+                "critical",
+                file_ref,
+                1u64,
+                1u64,
+                "$pkg_name==$ver vulnerable ($vid): $desc",
+                "Upgrade `$pkg_name` to a patched release",
+                "pip-audit",
+                "$pkg_name:$vid",
+            ))
+        }
+    }
+    out
+}
+
+pub fn parse_oxlint_json(stdout: str, stack: str, unit_path: str, unit_abs: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    if stdout.trim().is_empty() {
+        return out
+    }
+    let val = match try std.json.Value.parse(stdout) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let .Some(diags) = val.get_view("diagnostics") else {
+        return out
+    }
+    if !diags.is_array() {
+        return out
+    }
+    let n = diags.len()
+    for i in 0u64..n {
+        let .Some(d) = diags.at_view(i) else { continue }
+        let code = if d.get_view("code") is .Some(cv) { cv.as_str() ?? "lint" } else { "lint" }
+        let msg = if d.get_view("message") is .Some(mv) { mv.as_str() ?? "" } else { "" }
+        let raw_sev = if d.get_view("severity") is .Some(sv) { sv.as_str() ?? "warning" } else { "warning" }
+        let raw_file = if d.get_view("filename") is .Some(fv) { fv.as_str() ?? "" } else { "" }
+        let rel = rel_to_root(unit_path, strip_abs_prefix(unit_abs, raw_file))
+        let row: u64 = 1u64
+        let col: u64 = 1u64
+        if d.get_view("labels") is .Some(labels) {
+            if labels.is_array() && labels.len() > 0u64 {
+                if labels.at_view(0u64) is .Some(l0) {
+                    if l0.get_view("span") is .Some(sp) {
+                        if sp.get_view("line") is .Some(lv) {
+                            row = lv.as_u64() ?? 1u64
+                        }
+                        if sp.get_view("column") is .Some(cv2) {
+                            col = cv2.as_u64() ?? 1u64
+                        }
+                    }
+                }
+            }
+        }
+        let sev = if raw_sev == "error" || raw_sev == "Error" { "error" } else { "warning" }
+        let help = if d.get_view("help") is .Some(hv) { hv.as_str() ?? "Fix oxlint rule $code" } else { "Fix oxlint rule $code" }
+        out.push(zdoctor.model.make_diag(
+            "oxlint/$code",
+            stack,
+            "correctness",
+            sev,
+            rel,
+            row,
+            col,
+            msg,
+            help,
+            "oxlint",
+            "$code:$msg",
+        ))
+    }
+    out
+}
+
+pub fn parse_biome_json(stdout: str, stack: str, unit_path: str, unit_abs: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    if stdout.trim().is_empty() {
+        return out
+    }
+    let val = match try std.json.Value.parse(stdout) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let .Some(diags) = val.get_view("diagnostics") else {
+        return out
+    }
+    if !diags.is_array() {
+        return out
+    }
+    let n = diags.len()
+    for i in 0u64..n {
+        let .Some(d) = diags.at_view(i) else { continue }
+        let cat_code = if d.get_view("category") is .Some(cv) { cv.as_str() ?? "lint" } else { "lint" }
+        let msg = if d.get_view("description") is .Some(dv) { dv.as_str() ?? "" } else { "" }
+        let raw_sev = if d.get_view("severity") is .Some(sv) { sv.as_str() ?? "warning" } else { "warning" }
+        let raw_file = ""
+        if d.get_view("location") is .Some(loc) {
+            if loc.get_view("path") is .Some(pv) {
+                if pv.get_view("file") is .Some(fv) {
+                    raw_file = fv.as_str() ?? ""
+                } else {
+                    raw_file = pv.as_str() ?? ""
+                }
+            }
+        }
+        let rel = rel_to_root(unit_path, strip_abs_prefix(unit_abs, raw_file))
+        let sev = if raw_sev == "error" || raw_sev == "fatal" { "error" } else { "warning" }
+        out.push(zdoctor.model.make_diag(
+            "biome/$cat_code",
+            stack,
+            "correctness",
+            sev,
+            rel,
+            1u64,
+            1u64,
+            msg,
+            "Run `biome check --write` or fix rule $cat_code",
+            "biome",
+            "$cat_code:$msg",
+        ))
+    }
+    out
+}
+
+pub fn parse_knip_json(stdout: str, stack: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    if stdout.trim().is_empty() {
+        return out
+    }
+    let val = match try std.json.Value.parse(stdout) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    if val.get_view("files") is .Some(files) {
+        if files.is_array() {
+            let fn_len = files.len()
+            for i in 0u64..fn_len {
+                if files.at_view(i) is .Some(fv) {
+                    if fv.as_str() is .Some(f) {
+                        let rel = rel_to_root(unit_path, f)
+                        out.push(zdoctor.model.make_diag(
+                            "knip/unused-file",
+                            stack,
+                            "dead-code",
+                            "warning",
+                            rel,
+                            1u64,
+                            1u64,
+                            "Unused file detected by knip",
+                            "Remove orphaned file or wire it into the module graph",
+                            "knip",
+                            rel,
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    if val.get_view("issues") is .Some(issues) {
+        if issues.is_array() {
+            let n = issues.len()
+            for i in 0u64..n {
+                let .Some(it) = issues.at_view(i) else { continue }
+                let raw_file = if it.get_view("file") is .Some(fv) { fv.as_str() ?? "" } else { "" }
+                let rel = rel_to_root(unit_path, raw_file)
+                if it.get_view("exports") is .Some(exps) {
+                    if exps.is_array() {
+                        let en = exps.len()
+                        for j in 0u64..en {
+                            if exps.at_view(j) is .Some(ev) {
+                                let name = if ev.get_view("name") is .Some(nv) { nv.as_str() ?? "export" } else { "export" }
+                                let line = if ev.get_view("line") is .Some(lv) { lv.as_u64() ?? 1u64 } else { 1u64 }
+                                out.push(zdoctor.model.make_diag(
+                                    "knip/unused-export",
+                                    stack,
+                                    "dead-code",
+                                    "warning",
+                                    rel,
+                                    line,
+                                    1u64,
+                                    "Unused export `$name`",
+                                    "Remove unused export or delete dead symbol",
+                                    "knip",
+                                    "$rel:$name",
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_tsc_output(stdout: str, stack: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.contains("): error TS") {
+            continue
+        }
+        match try t.find("(") {
+            .Ok(lp) => {
+                let file = rel_to_root(unit_path, t[0u64..lp].clone())
+                let rest = t[(lp + 1u64)..t.len()].clone()
+                let row: u64 = 1u64
+                let col: u64 = 1u64
+                let msg = t.clone()
+                match try rest.find(")") {
+                    .Ok(rp) => {
+                        let coord_str = rest[0u64..rp].clone()
+                        let coords = coord_str.split(",")
+                        if coords.len() >= 2u64 {
+                            row = std.num.parse_u64(coords[0u64].trim()) ?? 1u64
+                            col = std.num.parse_u64(coords[1u64].trim()) ?? 1u64
+                        }
+                        if rp + 2u64 < rest.len() {
+                            msg = rest[(rp + 2u64)..rest.len()].trim()
+                        }
+                    }
+                    .Err(_) => {}
+                }
+                out.push(zdoctor.model.make_diag(
+                    "tsc/type-error",
+                    stack,
+                    "types",
+                    "error",
+                    file,
+                    row,
+                    col,
+                    msg,
+                    "Resolve TypeScript compiler error",
+                    "tsc",
+                    t,
+                ))
+            }
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+pub fn parse_clippy_ndjson(stdout: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.starts_with("{") || !t.contains("compiler-message") {
+            continue
+        }
+        let val = match try std.json.Value.parse(t) {
+            .Ok(v) => v,
+            .Err(_) => continue,
+        }
+        let reason = if val.get_view("reason") is .Some(rv) { rv.as_str() ?? "" } else { "" }
+        if reason != "compiler-message" {
+            continue
+        }
+        let .Some(msg_obj) = val.get_view("message") else { continue }
+        let level = if msg_obj.get_view("level") is .Some(lv) { lv.as_str() ?? "" } else { "" }
+        if level != "error" && level != "warning" {
+            continue
+        }
+        let text = if msg_obj.get_view("message") is .Some(mv) { mv.as_str() ?? "" } else { "" }
+        let code = "clippy"
+        if msg_obj.get_view("code") is .Some(cobj) {
+            if cobj.get_view("code") is .Some(cv) {
+                code = cv.as_str() ?? "clippy"
+            }
+        }
+        let file = rel_to_root(unit_path, "src/lib.rs")
+        let row: u64 = 1u64
+        let col: u64 = 1u64
+        if msg_obj.get_view("spans") is .Some(spans) {
+            if spans.is_array() && spans.len() > 0u64 {
+                if spans.at_view(0u64) is .Some(sp) {
+                    if sp.get_view("file_name") is .Some(fnv) {
+                        file = rel_to_root(unit_path, fnv.as_str() ?? "src/lib.rs")
+                    }
+                    if sp.get_view("line_start") is .Some(lsv) {
+                        row = lsv.as_u64() ?? 1u64
+                    }
+                    if sp.get_view("column_start") is .Some(csv) {
+                        col = csv.as_u64() ?? 1u64
+                    }
+                }
+            }
+        }
+        let rule_id = if code.starts_with("clippy::") {
+            code.replace("::", "/")
+        } else {
+            "clippy/$code"
+        }
+        out.push(zdoctor.model.make_diag(
+            rule_id,
+            "rust",
+            "correctness",
+            level,
+            file,
+            row,
+            col,
+            text,
+            "Fix Rust compiler/Clippy lint or run `cargo clippy --fix`",
+            "cargo-clippy",
+            "$rule_id:$text",
+        ))
+    }
+    out
+}
+
+pub fn parse_cargo_audit_json(stdout: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    if stdout.trim().is_empty() {
+        return out
+    }
+    let val = match try std.json.Value.parse(stdout) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let .Some(vulns) = val.get_view("vulnerabilities") else { return out }
+    let .Some(list) = vulns.get_view("list") else { return out }
+    if !list.is_array() {
+        return out
+    }
+    let file_ref = rel_to_root(unit_path, "Cargo.toml")
+    let n = list.len()
+    for i in 0u64..n {
+        let .Some(item) = list.at_view(i) else { continue }
+        let adv_id = "RUSTSEC"
+        let title = "Vulnerable crate dependency"
+        if item.get_view("advisory") is .Some(adv) {
+            if adv.get_view("id") is .Some(iv) {
+                adv_id = iv.as_str() ?? "RUSTSEC"
+            }
+            if adv.get_view("title") is .Some(tv) {
+                title = tv.as_str() ?? title
+            }
+        }
+        let pkg = "crate"
+        if item.get_view("package") is .Some(pobj) {
+            if pobj.get_view("name") is .Some(nv) {
+                pkg = nv.as_str() ?? "crate"
+            }
+        }
+        out.push(zdoctor.model.make_diag(
+            "cargo-audit/$adv_id",
+            "rust",
+            "dependencies",
+            "critical",
+            file_ref,
+            1u64,
+            1u64,
+            "Crate `$pkg` advisory $adv_id: $title",
+            "Update `$pkg` in Cargo.toml and regenerate Cargo.lock",
+            "cargo-audit",
+            "$pkg:$adv_id",
+        ))
+    }
+    out
+}
+
+pub fn parse_cargo_machete_output(stdout: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    let in_unused = false
+    let file_ref = rel_to_root(unit_path, "Cargo.toml")
+    for line in stdout.lines() {
+        let t = line.trim()
+        if t.contains("-- found the following unused dependencies") {
+            in_unused = true
+            continue
+        }
+        if in_unused {
+            if t.is_empty() || t.starts_with("Done!") {
+                in_unused = false
+                continue
+            }
+            let dep = t.trim_matches(" -")
+            if !dep.is_empty() {
+                out.push(zdoctor.model.make_diag(
+                    "cargo-machete/unused-dep",
+                    "rust",
+                    "dead-code",
+                    "warning",
+                    file_ref,
+                    1u64,
+                    1u64,
+                    "Unused dependency `$dep` in Cargo.toml",
+                    "Remove `$dep` from Cargo.toml to speed up builds and trim dependency surface",
+                    "cargo-machete",
+                    "machete:$dep",
+                ))
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_dart_analyze_machine(stdout: str, unit_path: str, unit_abs: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    for line in stdout.lines() {
+        let t = line.trim()
+        if !t.contains("|") {
+            continue
+        }
+        let parts = t.split("|")
+        if parts.len() < 8u64 {
+            continue
+        }
+        let raw_sev = parts[0u64].trim()
+        let code = parts[2u64].trim()
+        let raw_file = parts[3u64].trim()
+        let row = std.num.parse_u64(parts[4u64].trim()) ?? 1u64
+        let col = std.num.parse_u64(parts[5u64].trim()) ?? 1u64
+        let msg = parts[7u64].trim()
+        let rel = rel_to_root(unit_path, strip_abs_prefix(unit_abs, raw_file))
+        let sev = if raw_sev == "ERROR" {
+            "error"
+        } else if raw_sev == "WARNING" {
+            "warning"
+        } else {
+            "info"
+        }
+        let cat = if code.contains("unused") { "dead-code" } else { "correctness" }
+        out.push(zdoctor.model.make_diag(
+            "dart-analyze/$code",
+            "flutter",
+            cat,
+            sev,
+            rel,
+            row,
+            col,
+            msg,
+            "Fix Dart analyzer diagnostic `$code` or run `dart fix --apply`",
+            "dart-analyze",
+            "$code:$msg",
+        ))
+    }
+    out
+}
+
+pub fn parse_blood_check_json(stdout: str, unit_path: str) -> Vec<zdoctor.model.Diagnostic> {
+    let out: Vec<zdoctor.model.Diagnostic> = []
+    if stdout.trim().is_empty() {
+        return out
+    }
+    let val = match try std.json.Value.parse(stdout) {
+        .Ok(v) => v,
+        .Err(_) => return out,
+    }
+    let .Some(diags) = val.get_view("diagnostics") else {
+        return out
+    }
+    if !diags.is_array() {
+        return out
+    }
+    let n = diags.len()
+    for i in 0u64..n {
+        let .Some(d) = diags.at_view(i) else { continue }
+        let code = if d.get_view("code") is .Some(cv) { cv.as_str() ?? "check" } else { "check" }
+        let msg = if d.get_view("message") is .Some(mv) { mv.as_str() ?? "" } else { "" }
+        let raw_sev = if d.get_view("severity") is .Some(sv) { sv.as_str() ?? "error" } else { "error" }
+        let raw_file = if d.get_view("file") is .Some(fv) { fv.as_str() ?? "package.blood" } else { "package.blood" }
+        let row = if d.get_view("line") is .Some(lv) { lv.as_u64() ?? 1u64 } else { 1u64 }
+        let col = if d.get_view("column") is .Some(cv2) { cv2.as_u64() ?? 1u64 } else { 1u64 }
+        let rel = rel_to_root(unit_path, raw_file)
+        let sev = if raw_sev == "warning" {
+            "warning"
+        } else if raw_sev == "advice" || raw_sev == "info" {
+            "info"
+        } else {
+            "error"
+        }
+        out.push(zdoctor.model.make_diag(
+            "blood-check/$code",
+            "blood",
+            "correctness",
+            sev,
+            rel,
+            row,
+            col,
+            msg,
+            "Fix Blood compiler diagnostic `$code` (run `blood check` for full context)",
+            "blood-check",
+            "$code:$msg",
+        ))
+    }
+    out
+}
+

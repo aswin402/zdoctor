@@ -194,3 +194,73 @@ pub fn line_col_of(line: str, needle: str) -> u64 {
         .Err(_) => 1u64,
     }
 }
+
+/// Returns a copy of `line` with string literal contents (`"..."`, `'...'`, `` `...` ``)
+/// replaced by ASCII spaces (preserving column offsets) and trailing line comments
+/// (`# ...` or `// ...`) truncated outside string literals.
+pub fn mask_code_line(line: str, hash_comments: bool) -> str {
+    let n = line.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let in_quote: u8 = 0u8
+    let escaped = false
+    let i: u64 = 0u64
+
+    while i < n {
+        let b = line.byte(i)
+
+        if in_quote != 0u8 {
+            if escaped {
+                escaped = false
+                out.push_byte(32u8)
+            } else if b == 92u8 {
+                escaped = true
+                out.push_byte(32u8)
+            } else if b == in_quote {
+                in_quote = 0u8
+                out.push_byte(b)
+            } else if b < 128u8 {
+                out.push_byte(32u8)
+            } else {
+                // Keep non-ASCII bytes intact outside ASCII masking to stay valid UTF-8
+                out.push_byte(b)
+            }
+            i += 1u64
+            continue
+        }
+
+        // Comment start outside strings
+        if hash_comments && b == 35u8 {
+            break
+        }
+        if !hash_comments && b == 47u8 && i + 1u64 < n && line.byte(i + 1u64) == 47u8 {
+            break
+        }
+
+        // Quote start (double ", single ', backtick `)
+        if b == 34u8 || b == 39u8 || b == 96u8 {
+            // In Rust, single quote can be a lifetime like `'a` or `'static` rather than a char literal
+            if b == 39u8 && !hash_comments {
+                let is_char_lit = (i + 2u64 < n && line.byte(i + 2u64) == 39u8)
+                    || (i + 3u64 < n && line.byte(i + 1u64) == 92u8 && line.byte(i + 3u64) == 39u8)
+                if !is_char_lit {
+                    out.push_byte(b)
+                    i += 1u64
+                    continue
+                }
+            }
+            in_quote = b
+            out.push_byte(b)
+            i += 1u64
+            continue
+        }
+
+        out.push_byte(b)
+        i += 1u64
+    }
+
+    match try out.to_str() {
+        .Ok(s) => s,
+        .Err(_) => line.clone(),
+    }
+}
+

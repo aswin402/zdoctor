@@ -1,11 +1,12 @@
 namespace zdoctor.scanner
 
-pub const VERSION: str = "0.0.1"
+pub const VERSION: str = "0.1.0"
 
 @derive(std.Eq)
 pub struct ScanOptions {
     root: str
     diff_ref: str
+    diff_scope: str
     use_diff: bool
     baseline_path: str
     stack_filter: str
@@ -23,6 +24,7 @@ pub fn default_scan_options(root: str) -> ScanOptions {
     ScanOptions {
         root: root.clone(),
         diff_ref: "",
+        diff_scope: "files",
         use_diff: false,
         baseline_path: "",
         stack_filter: "",
@@ -45,6 +47,7 @@ priv struct FileRuleTask {
     run_react: bool
     run_flutter: bool
     run_rust: bool
+    run_blood: bool
     has_structlog: bool
     has_pino: bool
     is_nextjs: bool
@@ -89,6 +92,13 @@ priv fn run_file_task(task: FileRuleTask) -> Vec<zdoctor.model.Diagnostic> {
     if task.run_rust {
         let rs_diags = zdoctor.rules_rust.check_file(task.sf)
         for d in move rs_diags {
+            out.push(move d)
+        }
+    }
+
+    if task.run_blood {
+        let bl_diags = zdoctor.rules_blood.check_file(task.sf)
+        for d in move bl_diags {
             out.push(move d)
         }
     }
@@ -170,6 +180,7 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
     let has_react = zdoctor.detector.has_stack(units, "react")
     let has_flutter = zdoctor.detector.has_stack(units, "flutter")
     let has_rust = zdoctor.detector.has_stack(units, "rust")
+    let has_blood = zdoctor.detector.has_stack(units, "blood")
 
     for f in files {
         if f.rel_path.ends_with(".py") {
@@ -178,6 +189,8 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
             has_flutter = true
         } else if f.rel_path.ends_with(".rs") {
             has_rust = true
+        } else if f.rel_path.ends_with(".blood") {
+            has_blood = true
         } else if f.rel_path.ends_with(".tsx") || f.rel_path.ends_with(".jsx") {
             has_react = true
         }
@@ -189,6 +202,7 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
     let run_react = has_react && zdoctor.config.is_stack_enabled(cfg, "react")
     let run_flutter = has_flutter && zdoctor.config.is_stack_enabled(cfg, "flutter")
     let run_rust = has_rust && zdoctor.config.is_stack_enabled(cfg, "rust")
+    let run_blood = has_blood && zdoctor.config.is_stack_enabled(cfg, "blood")
 
     let has_structlog = zdoctor.detector.has_framework(units, "structlog")
     let has_pino = zdoctor.detector.has_framework(units, "pino")
@@ -206,6 +220,7 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
                 run_react: run_react,
                 run_flutter: run_flutter,
                 run_rust: run_rust,
+                run_blood: run_blood,
                 has_structlog: has_structlog,
                 has_pino: has_pino,
                 is_nextjs: is_nextjs,
@@ -277,10 +292,15 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
         filtered.push(move d)
     }
 
-    // Apply Git --diff scoping
+    // Apply Git --diff scoping (files | lines | contextual)
     let after_diff = if opts.use_diff {
         let changed = zdoctor.diff.changed_files_from_git(opts.root, opts.diff_ref)
-        zdoctor.diff.filter_by_changed_files(filtered, changed)
+        if opts.diff_scope == "lines" || opts.diff_scope == "contextual" {
+            let hunks = zdoctor.diff.changed_hunks_from_git(opts.root, opts.diff_ref)
+            zdoctor.diff.filter_by_diff_scope(filtered, changed, hunks, opts.diff_scope)
+        } else {
+            zdoctor.diff.filter_by_changed_files(filtered, changed)
+        }
     } else {
         filtered
     }

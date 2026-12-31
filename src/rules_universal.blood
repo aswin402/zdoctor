@@ -38,23 +38,49 @@ priv fn looks_like_secret_assignment(line: str) -> bool {
     false
 }
 
-priv fn has_known_token_prefix(line: str) -> bool {
-    if line.contains("AKIA") && line.len() >= 20u64 {
-        return true
-    }
-    if line.contains("ghp_") && !line.contains("ghp_xxxx") && !line.contains("ghp_example") {
-        return true
-    }
-    if line.contains("sk_live_") && !line.contains("sk_live_xxxx") && !line.contains("sk_live_example") {
-        return true
-    }
-    if line.contains("sk-ant-") && !line.contains("sk-ant-xxxx") && !line.contains("sk-ant-example") {
-        return true
-    }
-    if line.contains("sk-proj-") && !line.contains("sk-proj-xxxx") && !line.contains("sk-proj-example") {
-        return true
+priv fn has_token_after_prefix(line: str, prefix: str, min_tail: u64) -> bool {
+    let pos: u64 = 0u64
+    let n = line.len()
+    let plen = prefix.len()
+    while pos + plen <= n {
+        match try line.find_from(prefix, pos) {
+            .Ok(found) => {
+                let tail_start = found + plen
+                let tail_len: u64 = 0u64
+                let j = tail_start
+                while j < n {
+                    let b = line.byte(j)
+                    let is_tok = zdoctor.rules_util.is_ident_byte(b) || b == 45u8
+                    if !is_tok {
+                        break
+                    }
+                    tail_len += 1u64
+                    j += 1u64
+                }
+                if tail_len >= min_tail {
+                    let sample = if line.is_char_boundary(found) && line.is_char_boundary(j) {
+                        line[found..j].clone()
+                    } else {
+                        ""
+                    }
+                    if !zdoctor.rules_util.is_placeholder_value(sample) {
+                        return true
+                    }
+                }
+                pos = found + 1u64
+            }
+            .Err(_) => return false,
+        }
     }
     false
+}
+
+priv fn has_known_token_prefix(line: str) -> bool {
+    has_token_after_prefix(line, "AKIA", 16u64)
+        || has_token_after_prefix(line, "ghp_", 16u64)
+        || has_token_after_prefix(line, "sk_live_", 10u64)
+        || has_token_after_prefix(line, "sk-ant-", 10u64)
+        || has_token_after_prefix(line, "sk-proj-", 10u64)
 }
 
 pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnostic> {
@@ -100,6 +126,7 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnosti
         || rel.ends_with(".py")
         || rel.ends_with(".rs")
         || rel.ends_with(".dart")
+        || rel.ends_with(".blood")
     if is_code && !is_test && sf.lines.len() > 800u64 {
         let count = sf.lines.len()
         diags.push(zdoctor.model.make_diag(
@@ -124,7 +151,11 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnosti
 
     for line in sf.lines {
         line_no += 1u64
-        if line.contains("-----BEGIN ") && line.contains("PRIVATE KEY-----") {
+        let is_pem_header = line.contains("-----BEGIN RSA PRIVATE KEY-----") // zdoctor-ignore: universal/private-key-material
+            || line.contains("-----BEGIN PRIVATE KEY-----") // zdoctor-ignore: universal/private-key-material
+            || line.contains("-----BEGIN EC PRIVATE KEY-----") // zdoctor-ignore: universal/private-key-material
+            || line.contains("-----BEGIN OPENSSH PRIVATE KEY-----") // zdoctor-ignore: universal/private-key-material
+        if !is_test && is_pem_header {
             if !zdoctor.rules_util.has_inline_disable(line, "universal/private-key-material") {
                 diags.push(zdoctor.model.make_diag(
                     "universal/private-key-material",
@@ -164,7 +195,12 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnosti
         }
 
         if is_code && !is_test && fixme_count < 3u64 {
-            if line.contains("FIXME:") || line.contains("HACK:") || line.contains("XXX:") {
+            let is_comment_marker = zdoctor.rules_util.is_comment_line(line, is_hash)
+                || line.contains("// FIXME:") // zdoctor-ignore: universal/fixme-hack-debt
+                || line.contains("// HACK:") // zdoctor-ignore: universal/fixme-hack-debt
+                || line.contains("# FIXME:") // zdoctor-ignore: universal/fixme-hack-debt
+                || line.contains("# HACK:") // zdoctor-ignore: universal/fixme-hack-debt
+            if is_comment_marker && (line.contains("FIXME:") || line.contains("HACK:") || line.contains("XXX:")) { // zdoctor-ignore: universal/fixme-hack-debt
                 if !zdoctor.rules_util.has_inline_disable(line, "universal/fixme-hack-debt") {
                     fixme_count += 1u64
                     diags.push(zdoctor.model.make_diag(
@@ -215,6 +251,35 @@ pub fn check_workspace_zpkg(root: str, units: Vec<zdoctor.model.DetectedUnit>) -
                 "zdoctor",
                 "zpkg.json",
             ))
+        }
+
+        // Check zpkg Biome stack vs stray ESLint config drift
+        let is_biome_stack = u.zpkg_stack == "hono-api"
+            || u.zpkg_stack == "react-vite"
+            || u.zpkg_stack == "nextjs-fullstack"
+            || u.zpkg_stack == "pern-monorepo"
+            || u.frameworks.contains("biome")
+        if is_biome_stack {
+            let has_eslint = (std.sys.Fs.exists(std.path.join(unit_abs, ".eslintrc.json")) ?? false)
+                || (std.sys.Fs.exists(std.path.join(unit_abs, ".eslintrc.js")) ?? false)
+                || (std.sys.Fs.exists(std.path.join(unit_abs, "eslint.config.js")) ?? false)
+                || (std.sys.Fs.exists(std.path.join(unit_abs, "eslint.config.mjs")) ?? false)
+            if has_eslint {
+                let file_ref = if u.path == "." { "zpkg.json" } else { "${u.path}/zpkg.json" }
+                diags.push(zdoctor.model.make_diag(
+                    "universal/zpkg-stack-tool-drift",
+                    "universal",
+                    "architecture",
+                    "warning",
+                    file_ref,
+                    1u64,
+                    1u64,
+                    "ESLint config detected alongside zpkg Biome stack (${u.zpkg_stack})",
+                    "Remove redundant ESLint config or standardize on Biome per zdocs/ conventions",
+                    "zdoctor",
+                    "zpkg-eslint-drift",
+                ))
+            }
         }
     }
     diags

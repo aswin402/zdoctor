@@ -289,7 +289,7 @@ test "offline scorer normalizes by repo size and baseline filters only new regre
 
     // Baseline containing d1 only -> filtering [d1, d2] leaves only new regression d2
     let base_report = zdoctor.model.ScanReport {
-        version: "0.0.1",
+        version: "0.1.0",
         root: ".",
         diff_ref: "",
         baseline_path: "",
@@ -325,4 +325,149 @@ test "native MCP stdio JSON-RPC handles initialize, tools/list, and tools/call" 
         let r_scan = zdoctor.mcp.handle_rpc_line("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"zdoctor_scan\",\"arguments\":{\"path\":\"ws\",\"external\":false}}}")
         assert r_scan is .Some(s4) && s4.contains("rust/wildcard-dep-version") && s4.contains("rust/unwrap-in-prod")
     }
+}
+
+test "mask_code_line prevents false positives inside strings and trailing comments" {
+    let py_clean = "async def ok():\n    msg = \"time.sleep(1) and db.execute(q)\"\n    x = 1  # time.sleep(2)\n    return msg\n"
+    let py_diags = zdoctor.rules_python.check_file(make_sf("app/clean.py", py_clean), true)
+    assert py_diags.is_empty()
+
+    let rs_clean = "pub fn ok(s: &'static str) -> &'static str {\n    let msg = \"never call .unwrap() or dbg!(x)\";\n    let _ = s; // .unwrap()\n    msg\n}\n"
+    let rs_diags = zdoctor.rules_rust.check_file(make_sf("src/clean.rs", rs_clean))
+    assert rs_diags.is_empty()
+
+    let ts_clean = "export const doc = \"c.req.json() and console.log(1)\"\n// fs.readFileSync(\"x\")\n"
+    let ts_diags = zdoctor.rules_hono_bun.check_file(make_sf("src/doc.ts", ts_clean), true, true, true)
+    assert ts_diags.is_empty()
+}
+
+test "blood stack rules, riverpod 3 rules, hono drizzle/rpc, and zpkg drift" {
+    let bl = "namespace app.http\n"
+    bl.push("pub fn bad() {\n")
+    bl.push("    let m: Map<str, u64> = Map.new()\n")
+    bl.push("    dbg(m)\n")
+    bl.push("    provide { std.Unsafe } { raw() }\n")
+    bl.push("    // SAFETY: checked\n")
+    bl.push("    provide { std.Unsafe } { raw_ok() }\n")
+    bl.push("    let s = \"dbg(inside_string)\"\n")
+    bl.push("    let _ = try { work()? } catch { _ => () }\n")
+    bl.push("    let x = 1 /* invalid */\n")
+    bl.push("}\n")
+    let bl_diags = zdoctor.rules_blood.check_file(make_sf("src/http_server.blood", bl))
+    assert has_rule(bl_diags, "blood/unseeded-map-untrusted")
+    assert has_rule(bl_diags, "blood/dbg-leftover")
+    assert has_rule(bl_diags, "blood/unsafe-undocumented")
+    assert has_rule(bl_diags, "blood/bare-catch-swallow")
+    assert has_rule(bl_diags, "blood/block-comment-syntax")
+    // Verify SAFETY comment suppressed the second std.Unsafe and string masked second dbg
+    let dbg_cnt: u64 = 0u64
+    let uns_cnt: u64 = 0u64
+    for d in bl_diags {
+        if d.rule_id == "blood/dbg-leftover" { dbg_cnt += 1u64 }
+        if d.rule_id == "blood/unsafe-undocumented" { uns_cnt += 1u64 }
+    }
+    assert dbg_cnt == 1u64
+    assert uns_cnt == 1u64
+
+    let bc_json = "{\"ok\":false,\"diagnostics\":[{\"code\":\"unhandled_failure\",\"severity\":\"error\",\"file\":\"src/app.blood\",\"line\":9,\"column\":5,\"message\":\"missing fails\"}]}"
+    let bc_diags = zdoctor.engines.parse_blood_check_json(bc_json, ".")
+    assert bc_diags.len() == 1u64
+    assert bc_diags[0u64].rule_id == "blood-check/unhandled_failure"
+
+    let riv = "class MyW extends ConsumerWidget {\n"
+    riv.push("  Widget build(BuildContext context, WidgetRef ref) {\n")
+    riv.push("    final count = ref.read(counterProvider);\n")
+    riv.push("    return ElevatedButton(onPressed: () => ref.watch(counterProvider.notifier).inc(), child: Text('$$count'));\n")
+    riv.push("  }\n")
+    riv.push("}\n")
+    let riv_diags = zdoctor.rules_flutter.check_file(make_sf("lib/counter.dart", riv))
+    assert has_rule(riv_diags, "flutter/riverpod-read-in-build")
+    assert has_rule(riv_diags, "flutter/riverpod-watch-in-callback")
+
+    let hono_adv = "import { Hono, Context } from \"hono\"\n"
+    hono_adv.push("export const getUser = (c: Context) => {\n")
+    hono_adv.push(r#"  const q = sql.raw(`SELECT * FROM u WHERE id = ${id}`)"#)
+    hono_adv.push("\n  return c.json({ q })\n}\n")
+    let ha_diags = zdoctor.rules_hono_bun.check_file(make_sf("src/ctrl.ts", hono_adv), true, true, false)
+    assert has_rule(ha_diags, "hono/drizzle-raw-sql")
+    assert has_rule(ha_diags, "hono/detached-controller-breaks-rpc")
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("zp/zdocs")?
+        std.sys.write_text("zp/zpkg.json", "{\"schema_version\":1,\"applied\":[{\"id\":\"hono-api\",\"kind\":\"project\"}]}")?
+        std.sys.write_text("zp/.eslintrc.json", "{}")?
+        let units = zdoctor.detector.detect_workspace("zp")
+        assert units.len() == 1u64
+        assert units[0u64].zpkg_stack == "hono-api"
+        let zdiags = zdoctor.rules_universal.check_workspace_zpkg("zp", units)
+        assert has_rule(zdiags, "universal/zpkg-stack-tool-drift")
+    }
+}
+
+test "unified diff hunk parser and line/contextual scope filtering" {
+    let diff = "diff --git a/src/a.ts b/src/a.ts\n"
+    diff.push("--- a/src/a.ts\n")
+    diff.push("+++ b/src/a.ts\n")
+    diff.push("@@ -10,0 +20,3 @@\n")
+    diff.push("+const a = 1\n")
+
+    let hunks = zdoctor.diff.parse_unified_diff_hunks(diff)
+    let changed: Set<str> = Set.new()
+    changed.insert("src/a.ts")
+
+    let d_in = zdoctor.model.make_diag("r/in", "hono", "security", "error", "src/a.ts", 21u64, 1u64, "inside", "fix", "zdoctor", "l21")
+    let d_near = zdoctor.model.make_diag("r/near", "hono", "security", "error", "src/a.ts", 30u64, 1u64, "near", "fix", "zdoctor", "l30")
+    let d_far = zdoctor.model.make_diag("r/far", "hono", "security", "error", "src/a.ts", 95u64, 1u64, "far", "fix", "zdoctor", "l95")
+    let all: Vec<zdoctor.model.Diagnostic> = [d_in, d_near, d_far]
+
+    let by_lines = zdoctor.diff.filter_by_diff_scope(all, changed, hunks, "lines")
+    assert by_lines.len() == 1u64
+    assert by_lines[0u64].rule_id == "r/in"
+
+    let by_ctx = zdoctor.diff.filter_by_diff_scope(all, changed, hunks, "contextual")
+    assert by_ctx.len() == 2u64
+
+    let by_files = zdoctor.diff.filter_by_diff_scope(all, changed, hunks, "files")
+    assert by_files.len() == 3u64
+}
+
+test "safe auto-fixer repairs route paths, target=_blank, and bun CI lockfile" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("fixme/app")?
+        std.sys.Fs.make_dir_all("fixme/web")?
+        std.sys.Fs.make_dir_all("fixme/.github/workflows")?
+
+        std.sys.write_text("fixme/pyproject.toml", "[project]\ndependencies=[\"fastapi\"]\n")?
+        std.sys.write_text("fixme/package.json", "{\"dependencies\":{\"react\":\"^19.0.0\"},\"packageManager\":\"bun@1.2.0\"}")?
+        std.sys.write_text("fixme/app/routes.py", "@app.get(\"users\")\nasync def u() -> list[str]:\n    return []\n")?
+        std.sys.write_text("fixme/web/Link.tsx", "export const L = () => <a href=\"https://x.com\" target=\"_blank\">Go</a>\n")?
+        std.sys.write_text("fixme/.github/workflows/ci.yml", "steps:\n  - run: bun install\n")?
+
+        let opts = zdoctor.scanner.default_scan_options("fixme")
+        opts.no_external = true
+        let before = zdoctor.scanner.scan_workspace(opts)
+        let cfg = zdoctor.config.default_config()
+        let summary = zdoctor.fixer.apply_safe_fixes("fixme", cfg, before.units, true)
+        assert summary.files_modified == 3u64
+        assert summary.route_paths_fixed == 1u64
+        assert summary.target_blank_fixed == 1u64
+        assert summary.bun_ci_fixed == 1u64
+
+        let after = zdoctor.scanner.scan_workspace(opts)
+        assert after.summary.score > before.summary.score
+        assert std.sys.Fs.read_text("fixme/app/routes.py")?.contains("@app.get(\"/users\")")
+        assert std.sys.Fs.read_text("fixme/web/Link.tsx")?.contains("rel=\"noopener noreferrer\"")
+        assert std.sys.Fs.read_text("fixme/.github/workflows/ci.yml")?.contains("bun install --frozen-lockfile")
+    }
+}
+
+test "should_ignore_path uses path-segment boundaries and does not skip .blood or distance.ts" {
+    let pats: Vec<str> = [".blood/", "/zdoctor", "dist/", "migrations/"]
+    assert zdoctor.fs_walk.should_ignore_path(".blood/cache", pats)
+    assert zdoctor.fs_walk.should_ignore_path("zdoctor", pats)
+    assert zdoctor.fs_walk.should_ignore_path("dist/out.js", pats)
+    assert zdoctor.fs_walk.should_ignore_path("app/migrations/001.py", pats)
+    assert !zdoctor.fs_walk.should_ignore_path("src/main.blood", pats)
+    assert !zdoctor.fs_walk.should_ignore_path("src/zdoctor_tests.blood", pats)
+    assert !zdoctor.fs_walk.should_ignore_path("src/distance.ts", pats)
 }

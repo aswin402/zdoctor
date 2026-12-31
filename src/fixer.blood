@@ -1,0 +1,192 @@
+namespace zdoctor.fixer
+
+@derive(std.Eq, std.Json)
+pub struct FixSummary {
+    files_modified: u64
+    route_paths_fixed: u64
+    target_blank_fixed: u64
+    bun_ci_fixed: u64
+    native_fixers_run: Vec<str>
+}
+
+priv fn is_route_decorator_line(t: str) -> bool {
+    t.starts_with("@")
+        && (t.contains(".get(")
+            || t.contains(".post(")
+            || t.contains(".put(")
+            || t.contains(".delete(")
+            || t.contains(".patch("))
+}
+
+priv fn normalize_route_path(path: str) -> str {
+    let with_lead = if path.starts_with("/") { path.clone() } else { "/$path" }
+    let cur = with_lead
+    while cur.contains("//") {
+        cur = cur.replace("//", "/")
+    }
+    cur
+}
+
+pub fn fix_python_route_line(line: str) -> Option<str> {
+    let t = line.trim()
+    if !is_route_decorator_line(t) {
+        return .None
+    }
+    let .Some(old_path) = zdoctor.rules_util.extract_first_quoted(line) else {
+        return .None
+    }
+    if old_path.is_empty() {
+        return .None
+    }
+    let cleaned = normalize_route_path(old_path)
+    if cleaned == old_path {
+        return .None
+    }
+    let dq_old = "\"$old_path\""
+    if line.contains(dq_old) {
+        return .Some(line.replace(dq_old, "\"$cleaned\""))
+    }
+    let sq_old = "'$old_path'"
+    if line.contains(sq_old) {
+        return .Some(line.replace(sq_old, "'$cleaned'"))
+    }
+    .None
+}
+
+pub fn fix_react_target_blank_line(line: str) -> Option<str> {
+    if line.contains("noopener") || line.contains("rel=") {
+        return .None
+    }
+    if line.contains("target=\"_blank\"") {
+        return .Some(line.replace("target=\"_blank\"", "target=\"_blank\" rel=\"noopener noreferrer\""))
+    }
+    if line.contains("target='_blank'") {
+        return .Some(line.replace("target='_blank'", "target='_blank' rel='noopener noreferrer'"))
+    }
+    .None
+}
+
+pub fn fix_bun_ci_line(line: str) -> Option<str> {
+    let t = line.trim()
+    if t.starts_with("#") {
+        return .None
+    }
+    if t.contains("bun install") && !t.contains("--frozen-lockfile") {
+        return .Some(line.replace("bun install", "bun install --frozen-lockfile"))
+    }
+    .None
+}
+
+pub fn apply_safe_fixes(
+    root: str,
+    cfg: zdoctor.config.Config,
+    units: Vec<zdoctor.model.DetectedUnit>,
+    no_external: bool,
+) -> FixSummary needs { std.sys.Fs, std.sys.Process } {
+    let files_modified: u64 = 0u64
+    let route_paths_fixed: u64 = 0u64
+    let target_blank_fixed: u64 = 0u64
+    let bun_ci_fixed: u64 = 0u64
+    let native_fixers_run: Vec<str> = []
+
+    // 1. Layer 1 native safe auto-fixers (when external tools enabled)
+    if !no_external && cfg.external_tools {
+        for u in units {
+            let unit_abs = if u.path == "." {
+                std.path.normalize(root)
+            } else {
+                std.path.join(root, u.path)
+            }
+            if u.stacks.contains("python") && zdoctor.config.is_stack_enabled(cfg, "python") {
+                let r = zdoctor.engines.run_cmd("ruff", ["check", "--fix", "--quiet", "."], unit_abs)
+                if r.found {
+                    native_fixers_run.push("ruff --fix (${u.path})")
+                }
+            }
+            let has_js = u.stacks.contains("react") || u.stacks.contains("hono") || u.stacks.contains("bun")
+            if has_js {
+                if u.frameworks.contains("biome") {
+                    let b = zdoctor.engines.run_cmd("biome", ["check", "--write", "."], unit_abs)
+                    if b.found {
+                        native_fixers_run.push("biome --write (${u.path})")
+                    }
+                } else {
+                    let o = zdoctor.engines.run_cmd("oxlint", ["--fix", "."], unit_abs)
+                    if o.found {
+                        native_fixers_run.push("oxlint --fix (${u.path})")
+                    }
+                }
+            }
+            if u.stacks.contains("flutter") && zdoctor.config.is_stack_enabled(cfg, "flutter") {
+                let d = zdoctor.engines.run_cmd("dart", ["fix", "--apply"], unit_abs)
+                if d.found {
+                    native_fixers_run.push("dart fix --apply (${u.path})")
+                }
+            }
+            if u.stacks.contains("rust") && zdoctor.config.is_stack_enabled(cfg, "rust") {
+                let c = zdoctor.engines.run_cmd("cargo", ["clippy", "--fix", "--allow-dirty", "--allow-staged"], unit_abs)
+                if c.found {
+                    native_fixers_run.push("cargo clippy --fix (${u.path})")
+                }
+            }
+        }
+    }
+
+    // 2. Layer 2 surgical built-in safe fixes
+    let files = zdoctor.fs_walk.collect_source_files(root, cfg.ignore_files)
+    for sf in files {
+        let rel = sf.rel_path.clone()
+        let is_py = rel.ends_with(".py")
+        let is_jsx = rel.ends_with(".tsx") || rel.ends_with(".jsx")
+        let is_gh_ci = (rel.ends_with(".yml") || rel.ends_with(".yaml")) && rel.contains(".github/workflows")
+
+        if !is_py && !is_jsx && !is_gh_ci {
+            continue
+        }
+
+        let modified = false
+        let new_lines: Vec<str> = []
+        for line in sf.lines {
+            let cur = line.clone()
+            if is_py {
+                if fix_python_route_line(cur) is .Some(fixed) {
+                    cur = fixed
+                    route_paths_fixed += 1u64
+                    modified = true
+                }
+            } else if is_jsx {
+                if fix_react_target_blank_line(cur) is .Some(fixed) {
+                    cur = fixed
+                    target_blank_fixed += 1u64
+                    modified = true
+                }
+            } else if is_gh_ci {
+                if fix_bun_ci_line(cur) is .Some(fixed) {
+                    cur = fixed
+                    bun_ci_fixed += 1u64
+                    modified = true
+                }
+            }
+            new_lines.push(move cur)
+        }
+
+        if modified {
+            let joined = std.text.join(new_lines, "\n")
+            let final_text = if sf.content.ends_with("\n") { "$joined\n" } else { joined }
+            match try std.sys.write_text(sf.abs_path, final_text) {
+                .Ok(_) => {
+                    files_modified += 1u64
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+
+    FixSummary {
+        files_modified: files_modified,
+        route_paths_fixed: route_paths_fixed,
+        target_blank_fixed: target_blank_fixed,
+        bun_ci_fixed: bun_ci_fixed,
+        native_fixers_run: native_fixers_run,
+    }
+}

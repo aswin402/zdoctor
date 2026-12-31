@@ -4,6 +4,35 @@ All notable changes to **zdoctor** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.0] - 2026-12-31
+
+### Added
+
+- **String & Comment-Aware Masker (`src/rules_util.blood`)**: Length-preserving `mask_code_line` masks string literal contents (`"..."`, `'...'`, `` `...` ``) and strips trailing `//` / `#` comments (while preserving Rust `'a` / `'static` lifetimes), eliminating string/comment false positives across all rule suites without shifting column offsets.
+- **Native Blood as Stack #7 (`src/rules_blood.blood`, `src/engine_parsers.blood`)**:
+  - Auto-detects `package.blood` / `workspace.blood` and `.blood` files.
+  - Layer 1 `blood-check` engine parsing `blood --json check` compiler diagnostics.
+  - 5 built-in native Blood rules: `blood/block-comment-syntax`, `blood/dbg-leftover`, `blood/unsafe-undocumented` (honors `// SAFETY:`), `blood/unseeded-map-untrusted`, and `blood/bare-catch-swallow`.
+- **Deeper Underserved Framework & `zpkg` Rules (Catalog expanded from 48 to 58 built-in rules)**:
+  - **Flutter / Riverpod 3:** `flutter/riverpod-read-in-build` and `flutter/riverpod-watch-in-callback`.
+  - **Hono / Drizzle:** `hono/drizzle-raw-sql` (critical SQL injection risk on interpolated `sql.raw()`) and `hono/detached-controller-breaks-rpc`.
+  - **Deep `zpkg` Synergy:** parses real `zpkg.json` `applied[0].id` manifests and adds `universal/zpkg-stack-tool-drift` to catch conflicting ESLint configs inside Biome-standardized `zpkg` stacks.
+- **Hunk-Level Git Diff Scoping (`--scope files|lines|contextual`) (`src/diff.blood`)**:
+  - Parses unified `git diff -U0` hunk headers (`@@ -a,b +start,count @@`) so CI and agents can filter strictly to changed lines (`--scope lines`) or ±15-line syntactic neighborhoods (`--scope contextual`) in addition to changed files (`--scope files`), exposed in both CLI and MCP `zdoctor_scan`.
+- **Safe Auto-Fix Mode (`--fix`) (`src/fixer.blood`)**:
+  - Runs safe Layer 1 native fixers (`ruff check --fix`, `biome check --write`, `oxlint --fix`, `dart fix --apply`, `cargo clippy --fix`) plus surgical built-in fixes (`fastapi/invalid-route-path`, `react/target-blank-noopener`, `bun/unfrozen-ci-install`), printing before/after health score deltas.
+- **Install & CI Automation**: Added `install.sh` (`~/.local/bin/zdoctor`) and `.github/workflows/ci.yml` (runs `blood test`, `blood check`, `blood lint`, builds portable `BLOOD_CPU=generic` binary, and dogfoods `./zdoctor .` on itself).
+
+### Changed
+
+- Split `src/engines.blood` into `src/engines.blood` (job runner, 335 lines) and `src/engine_parsers.blood` (13 external tool parsers, 667 lines) so every module stays cleanly below the 800-line maintainability threshold.
+- Expanded offline Blood test suite from 12 to **17 passing suites**.
+
+### Fixed
+
+- **Path-segment `.gitignore` matching (`src/fs_walk.blood`)**: Caught via self-dogfooding — `.blood/` in `.gitignore` previously matched `*.blood` filenames via substring checks (and `dist/` could match `distance.ts`). `should_ignore_path` now strictly matches root-anchored and segment-bounded paths.
+- **Universal secret/PEM/FIXME precision (`src/rules_universal.blood`)**: Enforced minimum token tail length after known secret prefixes (`AKIA`, `ghp_`, `sk_live_`, `sk-ant-`, `sk-proj-`), exempted test files from PEM checks, and restricted `universal/fixme-hack-debt` to actual comment markers.
+
 ## [v0.0.1] - 2026-12-31
 
 Initial release of **zdoctor** — a 100% offline, zero-telemetry universal code health doctor written in native **Blood (`v0.0.24`)** for **React, Flutter, Python, Rust, Bun, and Hono** workspaces.
@@ -39,4 +68,5 @@ Initial release of **zdoctor** — a 100% offline, zero-telemetry universal code
 - **Branding & Documentation**:
   - Kurohi Master `README.md` with custom Japanese Neo-Traditional Ink & Watercolor logo emblem (`assets/logo.png`), dark/light panoramic hero banners (`assets/hero-dark.jpg`, `assets/hero-light.jpg`), and Sumi-e wave footers.
 
+[v0.1.0]: https://github.com/aswin402/zdoctor/compare/v0.0.1...v0.1.0
 [v0.0.1]: https://github.com/aswin402/zdoctor/releases/tag/v0.0.1

@@ -64,6 +64,9 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnosti
             continue
         }
 
+        let masked = zdoctor.rules_util.mask_code_line(line, false)
+        let t = masked.trim()
+
         // Track async fn block
         if t.contains("async fn ") {
             in_async_fn = true
@@ -105,7 +108,7 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile) -> Vec<zdoctor.model.Diagnosti
         }
 
         // 3. Undocumented unsafe { block
-        if (t.contains("unsafe {") || t == "unsafe{") && !t.contains("// SAFETY:") {
+        if (t.contains("unsafe {") || t == "unsafe{") && !line.contains("SAFETY:") {
             let prev_has_safety = if i > 0u64 {
                 lines[i - 1u64].contains("SAFETY:")
             } else {

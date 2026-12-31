@@ -51,6 +51,17 @@ pub fn detect_unit(root: str, rel_path: str) -> Option<zdoctor.model.DetectedUni
                     }
                 }
                 if zpkg_stack.is_empty() {
+                    if jv.get_view("applied") is .Some(arr) {
+                        if arr.is_array() && arr.len() > 0u64 {
+                            if arr.at_view(0u64) is .Some(first) {
+                                if first.get_view("id") is .Some(idv) {
+                                    zpkg_stack = idv.as_str() ?? ""
+                                }
+                            }
+                        }
+                    }
+                }
+                if zpkg_stack.is_empty() {
                     if jv.get_view("project") is .Some(pv) {
                         if pv.get_view("stack") is .Some(sv2) {
                             if sv2.as_str() is .Some(s2) {
@@ -199,6 +210,17 @@ pub fn detect_unit(root: str, rel_path: str) -> Option<zdoctor.model.DetectedUni
         }
         if pubspec.contains("flutter_bloc") || pubspec.contains("bloc") {
             push_unique(mut frameworks, "bloc")
+        }
+    }
+
+    // 6. Native Blood (package.blood / workspace.blood)
+    let pkg_blood = read_file_opt(abs, "package.blood")
+    let ws_blood = read_file_opt(abs, "workspace.blood")
+    if !pkg_blood.is_empty() || !ws_blood.is_empty() {
+        push_unique(mut stacks, "blood")
+        push_unique(mut frameworks, "blood")
+        if !ws_blood.is_empty() {
+            push_unique(mut frameworks, "blood-workspace")
         }
     }
 

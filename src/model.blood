@@ -9,6 +9,7 @@ pub enum Stack {
     Rust,
     Bun,
     Hono,
+    Blood,
 }
 
 @derive(std.Eq, Copy, std.Json)
@@ -133,6 +134,7 @@ pub fn stack_name(s: Stack) -> str {
         Stack.Rust => "rust",
         Stack.Bun => "bun",
         Stack.Hono => "hono",
+        Stack.Blood => "blood",
     }
 }
 

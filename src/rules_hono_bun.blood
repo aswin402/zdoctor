@@ -129,7 +129,9 @@ pub fn check_file(
         if zdoctor.rules_util.is_comment_line(line, false) {
             continue
         }
-        let t = line.trim()
+        let raw_t = line.trim()
+        let masked = zdoctor.rules_util.mask_code_line(line, false)
+        let t = masked.trim()
 
         // 3. Hono unvalidated c.req.json()
         if has_hono && t.contains("c.req.json(") && !has_zvalidator {
@@ -141,9 +143,47 @@ pub fn check_file(
                     "error",
                     rel,
                     line_no,
-                    zdoctor.rules_util.line_col_of(line, "c.req.json"),
+                    zdoctor.rules_util.line_col_of(masked, "c.req.json"),
                     "Raw `c.req.json()` read without schema validation middleware",
                     "Use `zValidator(\"json\", schema)` and read validated data via `c.req.valid(\"json\")`",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 3b. Drizzle sql.raw() with template interpolation (SQL injection risk)
+        if (has_hono || has_bun) && t.contains("sql.raw(") && raw_t.contains(r"${") {
+            if !zdoctor.rules_util.has_inline_disable(line, "hono/drizzle-raw-sql") {
+                diags.push(zdoctor.model.make_diag(
+                    "hono/drizzle-raw-sql",
+                    "hono",
+                    "security",
+                    "critical",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(masked, "sql.raw"),
+                    "Interpolated template passed to `sql.raw()` creates SQL injection vector",
+                    "Use Drizzle parameterized `sql` tagged templates instead of `sql.raw()` with interpolation",
+                    "zdoctor",
+                    line,
+                ))
+            }
+        }
+
+        // 3c. Detached Express-style `(c: Context)` controller breaks Hono RPC type inference
+        if has_hono && is_hono_file && (t.contains("(c: Context)") || t.contains("(c: Context,")) && !t.contains("MiddlewareHandler") {
+            if !zdoctor.rules_util.has_inline_disable(line, "hono/detached-controller-breaks-rpc") {
+                diags.push(zdoctor.model.make_diag(
+                    "hono/detached-controller-breaks-rpc",
+                    "hono",
+                    "architecture",
+                    "warning",
+                    rel,
+                    line_no,
+                    zdoctor.rules_util.line_col_of(masked, "Context"),
+                    "Detached `(c: Context)` handler breaks Hono RPC (`hc<AppType>`) path/validator type inference",
+                    "Define handlers inline on chained `new Hono().get(...)` or use `createFactory().createHandlers(...)`",
                     "zdoctor",
                     line,
                 ))
@@ -158,7 +198,7 @@ pub fn check_file(
             cors_line = line_no
         }
         if in_cors {
-            if t.contains("\"*\"") || t.contains("'*'") {
+            if raw_t.contains("\"*\"") || raw_t.contains("'*'") {
                 cors_wildcard = true
             }
             if t.contains("credentials") && t.contains("true") {
@@ -227,7 +267,7 @@ pub fn check_file(
             }
 
             // 7. bcrypt import instead of Bun.password
-            if (t.contains("from \"bcrypt\"") || t.contains("from 'bcrypt'") || t.contains("from \"bcryptjs\"") || t.contains("from 'bcryptjs'")) {
+            if (raw_t.contains("from \"bcrypt\"") || raw_t.contains("from 'bcrypt'") || raw_t.contains("from \"bcryptjs\"") || raw_t.contains("from 'bcryptjs'")) {
                 if !zdoctor.rules_util.has_inline_disable(line, "bun/bcrypt-instead-of-native") {
                     diags.push(zdoctor.model.make_diag(
                         "bun/bcrypt-instead-of-native",

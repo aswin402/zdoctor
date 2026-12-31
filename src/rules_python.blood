@@ -66,13 +66,16 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile, has_structlog: bool) -> Vec<zd
     while i < total {
         let line = lines[i].clone()
         let line_no = i + 1u64
-        let t = line.trim()
+        let raw_t = line.trim()
         let ind = zdoctor.rules_util.indent_width(line)
 
-        if t.is_empty() || t.starts_with("#") {
+        if raw_t.is_empty() || raw_t.starts_with("#") {
             i += 1u64
             continue
         }
+
+        let masked = zdoctor.rules_util.mask_code_line(line, true)
+        let t = masked.trim()
 
         // Scope tracking by Python indentation
         if in_async_fn && ind <= async_indent && !t.starts_with("@") {
@@ -110,7 +113,7 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile, has_structlog: bool) -> Vec<zd
             cors_start_line = line_no
         }
         if in_cors_block {
-            if t.contains("\"*\"") || t.contains("'*'") {
+            if raw_t.contains("\"*\"") || raw_t.contains("'*'") {
                 cors_wildcard = true
             }
             if t.contains("allow_credentials") && t.contains("True") {
@@ -142,7 +145,7 @@ pub fn check_file(sf: zdoctor.fs_walk.SourceFile, has_structlog: bool) -> Vec<zd
             pending_route_has_rm = t.contains("response_model=")
             pending_route_line = line_no
 
-            if zdoctor.rules_util.extract_first_quoted(t) is .Some(route_path) {
+            if zdoctor.rules_util.extract_first_quoted(raw_t) is .Some(route_path) {
                 if !zdoctor.rules_util.has_inline_disable(line, "fastapi/invalid-route-path") {
                     if (!route_path.is_empty() && !route_path.starts_with("/")) || route_path.contains("//") {
                         diags.push(zdoctor.model.make_diag(

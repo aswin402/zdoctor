@@ -20,11 +20,11 @@
 
 ---
 
-### One 1.3 MB Native Binary to Audit Every Stack in Your Monorepo
+### One 1.4 MB Native Binary to Audit Every Stack in Your Monorepo
 
 > *Modern polyglot repos mix React or Flutter frontends with Hono/Bun, FastAPI, or Rust backends — forcing humans and AI coding agents to juggle a dozen slow, cloud-tethered, or fragmented linters just to know if a change is safe to ship.*
 
-**zdoctor** is a 100% offline, zero-telemetry universal code health doctor written in native **Blood (`v0.0.24`)** covering **React, Flutter, Python, Rust, Bun, and Hono** (plus `zpkg` workspace conventions). It combines a 2-layer architecture — parallel orchestration of best-in-class native ecosystem analyzers alongside 48 built-in framework-specific runtime pitfall rules — into a single deterministic **0–100 health score**, prioritized **`NEEDEDFIX.md`** remediation plan, SARIF 2.1.0 output, and native **MCP stdio server**.
+**zdoctor** is a 100% offline, zero-telemetry universal code health doctor written in native **Blood (`v0.0.24`)** covering **React, Flutter, Python, Rust, Bun, Hono, and Blood** (plus `zpkg` workspace invariants). It combines a 2-layer architecture — parallel orchestration of 13 best-in-class native ecosystem analyzers alongside 58 built-in string/comment-aware framework rules — into a single deterministic **0–100 health score**, safe **`--fix`** remediation, prioritized **`NEEDEDFIX.md`**, SARIF 2.1.0 output, and a native **MCP stdio server**.
 
 ---
 
@@ -33,18 +33,18 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Six Ecosystems, One Polyglot Scan</h3>
-      <p>Auto-detects root and nested monorepo subprojects (<code>apps/*</code>, <code>packages/*</code>, <code>services/*</code>, <code>crates/*</code>) across React/Next.js, Flutter/Dart, Python/FastAPI, Rust/Tokio, Bun, Hono, and <code>zpkg.json</code> in a single parallel pass.</p>
+      <h3>Seven Ecosystems, One Polyglot Scan</h3>
+      <p>Auto-detects root and nested monorepo subprojects (<code>apps/*</code>, <code>packages/*</code>, <code>services/*</code>, <code>crates/*</code>) across React/Next.js, Flutter/Riverpod, Python/FastAPI, Rust/Tokio, Bun, Hono, Blood, and <code>zpkg.json</code> in a single parallel pass.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Two-Layer Analysis Without Boiling the Ocean</h3>
-      <p>Layer 1 dispatches installed native engines concurrently (<code>oxlint</code>, <code>biome</code>, <code>knip</code>, <code>tsc</code>, <code>ruff</code>, <code>mypy</code>, <code>vulture</code>, <code>pip-audit</code>, <code>cargo clippy/machete/audit</code>, <code>dart analyze</code>). Layer 2 runs 48 zero-dependency native Blood rules catching framework pitfalls generic linters miss.</p>
+      <p>Layer 1 dispatches 13 installed native engines concurrently (<code>oxlint</code>, <code>biome</code>, <code>knip</code>, <code>tsc</code>, <code>ruff</code>, <code>mypy</code>, <code>vulture</code>, <code>pip-audit</code>, <code>cargo clippy/machete/audit</code>, <code>dart analyze</code>, <code>blood check</code>). Layer 2 runs 58 string/comment-aware native Blood rules catching framework pitfalls generic linters miss.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>100% Offline Deterministic Scoring &amp; Baselines</h3>
-      <p>Zero telemetry, zero cloud score APIs. Computes a codebase-size-normalized 0–100 score, category sub-scores, and Top Priority Fixes ranked by points recovered — plus <code>--diff [REF]</code> Git scoping and fingerprint-based <code>--baseline</code> regression gates.</p>
+      <h3>Offline Scoring, Hunk Diffs &amp; Safe Auto-Fix</h3>
+      <p>Zero telemetry, zero cloud score APIs. Computes a codebase-size-normalized 0–100 score, category sub-scores, and Top Priority Fixes — plus <code>--diff [REF] --scope files|lines|contextual</code> hunk scoping, fingerprint <code>--baseline</code> gates, and <code>--fix</code> with before/after score deltas.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Built for AI Coding Agents &amp; CI</h3>
@@ -68,14 +68,17 @@
 ### Human Quick Start (30 Seconds)
 
 ```sh
-# Build the native 1.3 MB binary with Blood v0.0.24
-blood build zdoctor.main -o ./zdoctor
+# Install globally to ~/.local/bin/zdoctor (requires Blood v0.0.24)
+./install.sh
 
 # Scan any single-stack project or polyglot monorepo
-./zdoctor . --verbose
+zdoctor . --verbose
 
-# Ultra-fast built-in Blood rules only (no external tools spawned)
-./zdoctor . --no-external --verbose
+# Apply safe auto-fixes and view the score jump
+zdoctor . --fix --verbose
+
+# Scope PR checks strictly to modified lines
+zdoctor . --diff origin/main --scope lines
 ```
 
 Running `./zdoctor .` automatically detects all workspaces, prints a scored diagnostic card with Top Priority Fixes, and writes `NEEDEDFIX.md` for rapid triage (pass `--no-md` to skip writing the file).
@@ -113,7 +116,7 @@ Exposed MCP tools: `zdoctor_scan`, `zdoctor_detect`, `zdoctor_rules`, and `zdoct
 
 ## Visual Benchmark Breakdown
 
-Measured locally on Linux x86-64 using the compiled native Blood binary (`./zdoctor`, **1.3 MB**, `--no-external --score --no-md`, median of 5 runs across synthetic 6-stack polyglot monorepos containing React/Next.js, Hono/Bun, Flutter/Dart, Python/FastAPI, and Rust/Tokio files).
+Measured locally on Linux x86-64 using the compiled native Blood binary (`./zdoctor`, **1.4 MB**, `--no-external --score --no-md`, median of 5 runs across synthetic 6-stack polyglot monorepos containing React/Next.js, Hono/Bun, Flutter/Dart, Python/FastAPI, and Rust/Tokio files).
 
 ### Polyglot Native Scan Latency (Lower Is Better)
 
@@ -127,7 +130,7 @@ CLI cold start (--version)       █                                         2.7
 ### Footprint & Runtime Overhead
 
 ```text
-zdoctor binary size              ██                                        1.3 MB
+zdoctor binary size              ██                                        1.4 MB
 External runtime required        ▏                                         0 MB (native)
 Cloud API / telemetry calls      ▏                                         0 (100% offline)
 ```
@@ -184,10 +187,11 @@ flowchart LR
 | `zdoctor scan [PATH] --score` | Print only the 0–100 integer score (ideal for shell scripts and CI) |
 | `zdoctor scan [PATH] --format json` | Emit machine-readable JSON report (reusable as `--baseline`) |
 | `zdoctor scan [PATH] --format sarif` | Emit SARIF 2.1.0 report for GitHub Code Scanning and editors |
-| `zdoctor scan [PATH] --diff origin/main` | Scope diagnostics strictly to files modified vs Git ref |
+| `zdoctor scan [PATH] --diff origin/main --scope lines` | Scope diagnostics strictly to changed Git diff lines (`files`, `lines`, or `contextual`) |
+| `zdoctor scan [PATH] --fix` | Apply safe native & built-in auto-fixes and print before/after score delta |
 | `zdoctor scan [PATH] --baseline base.json` | Report only newly introduced regressions using fingerprint matching |
 | `zdoctor detect [PATH] [--json]` | Inspect detected stacks, frameworks, subprojects, and `zpkg` metadata |
-| `zdoctor rules [list [STACK]] [--json]` | List all 48 built-in diagnostic rules or filter by stack |
+| `zdoctor rules [list [STACK]] [--json]` | List all 58 built-in diagnostic rules or filter by stack |
 | `zdoctor rules explain <RULE_ID>` | Display rationale, bad/good code examples, and remediation recipe |
 | `zdoctor init [PATH]` | Scaffold a starter `zdoctor.json` configuration file |
 | `zdoctor init-skill [PATH]` | Write `.agents/skills/zdoctor/SKILL.md` for AI coding agents |
@@ -196,18 +200,19 @@ flowchart LR
 </details>
 
 <details id="rules">
-<summary><strong>Supported Stacks &amp; Built-in Rules (48 Total)</strong></summary>
+<summary><strong>Supported Stacks &amp; Built-in Rules (58 Total)</strong></summary>
 <br />
 
 | Stack | Layer 1 Native Engines | Layer 2 Built-in Blood Rules |
 | :--- | :--- | :--- |
-| **Universal** | — | `universal/hardcoded-secret`, `universal/private-key-material`, `universal/env-file-present`, `universal/large-source-file`, `universal/fixme-hack-debt`, `universal/zpkg-missing-zdocs` |
+| **Universal** | — | `universal/hardcoded-secret`, `universal/private-key-material`, `universal/env-file-present`, `universal/large-source-file`, `universal/fixme-hack-debt`, `universal/zpkg-missing-zdocs`, `universal/zpkg-stack-tool-drift` |
 | **Python / FastAPI** | `ruff`, `mypy`, `vulture`, `pip-audit` | `fastapi/missing-await`, `fastapi/sync-in-async-route`, `fastapi/insecure-cors`, `fastapi/mutable-default-arg`, `fastapi/bare-except-swallow`, `fastapi/missing-response-model`, `fastapi/invalid-route-path`, `sqlalchemy/sync-query-in-async`, `database/connection-leak`, `database/n-plus-one-query`, `pydantic/v1-deprecated`, `pydantic/plain-secret-field`, `structlog/print-in-app` |
-| **Hono** | `biome` / `oxlint`, `tsc`, `knip` | `hono/unvalidated-req-json`, `hono/wildcard-cors-credentials`, `hono/missing-secure-headers`, `hono/missing-error-handler`, `hono/console-log-in-handler` |
+| **Hono** | `biome` / `oxlint`, `tsc`, `knip` | `hono/unvalidated-req-json`, `hono/wildcard-cors-credentials`, `hono/missing-secure-headers`, `hono/missing-error-handler`, `hono/console-log-in-handler`, `hono/drizzle-raw-sql`, `hono/detached-controller-breaks-rpc` |
 | **Bun** | `biome` / `oxlint`, `tsc`, `knip` | `bun/sync-fs-in-server`, `bun/bcrypt-instead-of-native`, `bun/unfrozen-ci-install`, `bun/tsconfig-strict-missing` |
 | **React / Next.js** | `oxlint` / `biome`, `tsc`, `knip` | `react/dangerously-set-inner-html`, `react/array-index-key`, `react/fetch-in-use-effect`, `react/target-blank-noopener`, `react/console-in-component`, `react/nextjs-img-tag`, `react/effect-missing-cleanup` |
-| **Flutter / Dart** | `dart analyze` | `flutter/print-in-production`, `flutter/setstate-after-async`, `flutter/build-context-across-async`, `flutter/controller-missing-dispose`, `flutter/dynamic-type-abuse`, `flutter/pubspec-any-version`, `flutter/missing-analysis-options` |
+| **Flutter / Dart** | `dart analyze` | `flutter/print-in-production`, `flutter/setstate-after-async`, `flutter/build-context-across-async`, `flutter/controller-missing-dispose`, `flutter/dynamic-type-abuse`, `flutter/pubspec-any-version`, `flutter/missing-analysis-options`, `flutter/riverpod-read-in-build`, `flutter/riverpod-watch-in-callback` |
 | **Rust** | `cargo clippy`, `cargo machete`, `cargo audit` | `rust/unwrap-in-prod`, `rust/unsafe-block-undocumented`, `rust/blocking-in-async`, `rust/dbg-macro-leftover`, `rust/panic-todo-in-prod`, `rust/wildcard-dep-version` |
+| **Blood** | `blood check` | `blood/block-comment-syntax`, `blood/dbg-leftover`, `blood/unsafe-undocumented`, `blood/unseeded-map-untrusted`, `blood/bare-catch-swallow` |
 
 </details>
 
@@ -248,10 +253,9 @@ blood check && blood lint && blood build zdoctor.main -o ./zdoctor
 ```
 
 - [x] Core polyglot workspace detector, 48 built-in rules across 6 stacks + universal (`v0.0.1`, see [`CHANGELOG.md`](./CHANGELOG.md))
-- [x] Parallel external engine orchestrator (12 ecosystem tools)
-- [x] Offline size-normalized 0–100 scorer, Git `--diff`, fingerprint `--baseline`, SARIF 2.1.0, `NEEDEDFIX.md`, and native MCP stdio server
+- [x] String/comment-aware masking, Blood Stack #7 (`58` rules + `13` engines), hunk-level `--scope files|lines|contextual`, safe `--fix`, `zpkg` stack-drift checks, `install.sh`, and CI (`v0.1.0`)
 - [ ] Interactive terminal UI mode (`pkg/tui`) and persistent incremental file cache (`pkg/bsqlite`)
-- [ ] Line-level contextual diff ownership (`--scope contextual`) and optional safe `--fix` dispatch to native tool fixers
+- [ ] Watch mode (`zdoctor watch`) and standalone HTML interactive report (`--format html`)
 
 **Contributing:** Fork the repo, create a feature branch (`feat/your-change`), ensure `blood test && blood check && blood lint` passes cleanly, and open a pull request.
 
@@ -283,13 +287,13 @@ blood check && blood lint && blood build zdoctor.main -o ./zdoctor
 </div>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/RELEASE-v0.0.1-ff2414?style=for-the-badge&labelColor=0d090a
+[release-shield]: https://img.shields.io/badge/RELEASE-v0.1.0-ff2414?style=for-the-badge&labelColor=0d090a
 [release-url]: ./CHANGELOG.md
-[ci-shield]: https://img.shields.io/badge/OFFLINE-100%25%20LOCAL-5ee6b0?style=for-the-badge&labelColor=0d090a
-[ci-url]: #configuration--secrets-contract
-[runtime-shield]: https://img.shields.io/badge/NATIVE-BLOOD%201.3MB-ff8c42?style=for-the-badge&labelColor=0d090a
+[ci-shield]: https://img.shields.io/github/actions/workflow/status/aswin402/zdoctor/ci.yml?style=for-the-badge&labelColor=0d090a&color=5ee6b0&label=CI
+[ci-url]: https://github.com/aswin402/zdoctor/actions
+[runtime-shield]: https://img.shields.io/badge/NATIVE-BLOOD%201.4MB-ff8c42?style=for-the-badge&labelColor=0d090a
 [quickstart-url]: #quick-start
-[rules-shield]: https://img.shields.io/badge/RULES-48%20%2B%2012%20ENGINES-ffd07b?style=for-the-badge&labelColor=0d090a
+[rules-shield]: https://img.shields.io/badge/RULES-58%20%2B%2013%20ENGINES-ffd07b?style=for-the-badge&labelColor=0d090a
 [rules-url]: #rules
 [license-shield]: https://img.shields.io/badge/LICENSE-MIT-78dcff?style=for-the-badge&labelColor=0d090a
 [license-url]: ./LICENSE
