@@ -126,6 +126,7 @@ priv fn walk_recursive(
     rel_dir: str,
     ignore_patterns: Vec<str>,
     depth: u64,
+    eager_lines: bool,
     mut out: Vec<SourceFile>,
 ) needs { std.sys.Fs } {
     if depth > 14u64 {
@@ -159,7 +160,7 @@ priv fn walk_recursive(
             if should_ignore_path(child_rel, ignore_patterns) {
                 continue
             }
-            walk_recursive(root, child_rel, ignore_patterns, depth + 1u64, mut out)
+            walk_recursive(root, child_rel, ignore_patterns, depth + 1u64, eager_lines, mut out)
         } else if entry.kind == std.sys.FileKind.File {
             if !is_supported_source_ext(child_rel) {
                 continue
@@ -176,7 +177,7 @@ priv fn walk_recursive(
                 .Ok(s) => s,
                 .Err(_) => continue,
             }
-            let lines = text.lines()
+            let lines: Vec<str> = if eager_lines { text.lines() } else { [] }
             out.push(SourceFile {
                 rel_path: child_rel,
                 abs_path: abs,
@@ -193,6 +194,16 @@ pub fn collect_source_files(root: str, extra_ignores: Vec<str>) -> Vec<SourceFil
         patterns.push(p.clone())
     }
     let files: Vec<SourceFile> = []
-    walk_recursive(root, "", patterns, 0u64, mut files)
+    walk_recursive(root, "", patterns, 0u64, true, mut files)
+    files
+}
+
+pub fn collect_source_files_lazy(root: str, extra_ignores: Vec<str>) -> Vec<SourceFile> needs { std.sys.Fs } {
+    let patterns = load_gitignore_patterns(root)
+    for p in extra_ignores {
+        patterns.push(p.clone())
+    }
+    let files: Vec<SourceFile> = []
+    walk_recursive(root, "", patterns, 0u64, false, mut files)
     files
 }

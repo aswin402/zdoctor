@@ -1,0 +1,85 @@
+namespace zdoctor.cache
+
+pub const CACHE_FILENAME: str = ".zdoctor-cache.json"
+
+@derive(std.Eq, std.Json)
+pub struct CacheFileEntry {
+    rel_path: str
+    content_hash: str
+    diagnostics: Vec<zdoctor.model.Diagnostic>
+}
+
+@derive(std.Eq, std.Json)
+pub struct ScanCache {
+    version: str
+    ruleset_hash: str
+    entries: Vec<CacheFileEntry>
+}
+
+pub fn compute_content_hash(content: str) -> str {
+    let h = std.hash.fnv1a(std.bytes.of_str(content).view_of())
+    let hex = std.text.fmt_hex_u64(h, 16u64)
+    "${hex}_${content.len()}"
+}
+
+pub fn compute_ruleset_hash(
+    version: str,
+    run_python: bool,
+    run_hono: bool,
+    run_bun: bool,
+    run_react: bool,
+    run_flutter: bool,
+    run_rust: bool,
+    run_blood: bool,
+    has_structlog: bool,
+    has_pino: bool,
+    is_nextjs: bool,
+) -> str {
+    let payload = "$version|py=$run_python|hono=$run_hono|bun=$run_bun|react=$run_react|fl=$run_flutter|rs=$run_rust|bl=$run_blood|sl=$has_structlog|pino=$has_pino|next=$is_nextjs"
+    let h = std.hash.fnv1a(std.bytes.of_str(payload).view_of())
+    std.text.fmt_hex_u64(h, 16u64)
+}
+
+pub fn load_cache_map(root: str, version: str, ruleset_hash: str) -> Map<str, CacheFileEntry> needs { std.sys.Fs } {
+    let out: Map<str, CacheFileEntry> = Map.new()
+    let path = std.path.join(root, CACHE_FILENAME)
+    let exists = std.sys.Fs.exists(path) ?? false
+    if !exists {
+        return out
+    }
+    let text_opt: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = text_opt else {
+        return out
+    }
+    let parsed = match try std.json.decode<ScanCache>(text) {
+        .Ok(c) => c,
+        .Err(_) => return out,
+    }
+    if parsed.version != version || parsed.ruleset_hash != ruleset_hash {
+        return out
+    }
+    for entry in move parsed.entries {
+        let key = entry.rel_path.clone()
+        out.insert(key, move entry)
+    }
+    out
+}
+
+pub fn save_cache(
+    root: str,
+    version: str,
+    ruleset_hash: str,
+    move entries: Vec<CacheFileEntry>,
+) needs { std.sys.Fs } {
+    let cache = ScanCache {
+        version: version.clone(),
+        ruleset_hash: ruleset_hash.clone(),
+        entries: move entries,
+    }
+    let encoded = std.json.encode<ScanCache>(cache)
+    let path = std.path.join(root, CACHE_FILENAME)
+    match try std.sys.write_text(path, encoded) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}

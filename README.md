@@ -24,7 +24,7 @@
 
 > *Modern polyglot repos mix React or Flutter frontends with Hono/Bun, FastAPI, or Rust backends — forcing humans and AI coding agents to juggle a dozen slow, cloud-tethered, or fragmented linters just to know if a change is safe to ship.*
 
-**zdoctor** is a 100% offline, zero-telemetry universal code health doctor written in native **Blood (`v0.0.24`)** covering **React, Flutter, Python, Rust, Bun, Hono, and Blood** (plus `zpkg` workspace invariants). It combines a 2-layer architecture — parallel orchestration of 13 best-in-class native ecosystem analyzers alongside 58 built-in string/comment-aware framework rules — into a single deterministic **0–100 health score**, safe **`--fix`** remediation, prioritized **`NEEDEDFIX.md`**, SARIF 2.1.0 output, and a native **MCP stdio server**.
+**zdoctor** is a 100% offline, zero-telemetry universal code health doctor written in native **Blood (`v0.0.24`)** covering **React, Flutter, Python, Rust, Bun, Hono, and Blood** (plus `zpkg` workspace invariants). It combines a 2-layer architecture — parallel orchestration of 13 best-in-class native ecosystem analyzers alongside 58 built-in string/comment-aware framework rules — into a single deterministic **0–100 health score**, incremental scan caching, safe **`--fix`** remediation, standalone Kurohi HTML reports, prioritized **`NEEDEDFIX.md`**, SARIF 2.1.0, and a native **MCP stdio server**.
 
 ---
 
@@ -48,7 +48,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>Built for AI Coding Agents &amp; CI</h3>
-      <p>Automatically writes a prioritized <code>NEEDEDFIX.md</code> action checklist, exports SARIF 2.1.0 and JSON reports, scaffolds agent skills via <code>zdoctor init-skill</code>, and ships a native JSON-RPC 2.0 MCP server via <code>zdoctor mcp</code>.</p>
+      <p>Writes a prioritized <code>NEEDEDFIX.md</code> checklist, renders standalone Kurohi <code>--format html</code> dashboards and SARIF 2.1.0 reports, bootstraps GitHub Actions via <code>zdoctor ci install</code>, scaffolds agent skills via <code>zdoctor init-skill</code>, and ships a native MCP server via <code>zdoctor mcp</code>.</p>
     </td>
   </tr>
 </table>
@@ -68,17 +68,20 @@
 ### Human Quick Start (30 Seconds)
 
 ```sh
-# Install globally to ~/.local/bin/zdoctor (requires Blood v0.0.24)
-./install.sh
+# Install prebuilt portable binary (SHA-256 verified, falls back to source build)
+curl -fsSL https://raw.githubusercontent.com/aswin402/zdoctor/main/install.sh | sh
 
 # Scan any single-stack project or polyglot monorepo
 zdoctor . --verbose
 
+# Generate a standalone interactive Kurohi HTML dashboard
+zdoctor . --format html --output report.html --no-md
+
 # Apply safe auto-fixes and view the score jump
 zdoctor . --fix --verbose
 
-# Scope PR checks strictly to modified lines
-zdoctor . --diff origin/main --scope lines
+# Bootstrap a GitHub Actions SARIF + PR health gate in one command
+zdoctor ci install
 ```
 
 Running `./zdoctor .` automatically detects all workspaces, prints a scored diagnostic card with Top Priority Fixes, and writes `NEEDEDFIX.md` for rapid triage (pass `--no-md` to skip writing the file).
@@ -121,10 +124,11 @@ Measured locally on Linux x86-64 using the compiled native Blood binary (`./zdoc
 ### Polyglot Native Scan Latency (Lower Is Better)
 
 ```text
-CLI cold start (--version)       █                                         2.7 ms
-15 files  (6-stack small repo)   ████████                                 21.5 ms
-100 files (6-stack medium repo)  ██████████████                           37.1 ms
-500 files (6-stack monorepo)     ████████████████████████████████████████ 110.4 ms
+CLI cold start (--version)            █                                   2.7 ms
+15 files  (6-stack small repo)        ██████                             21.5 ms
+100 files (6-stack medium repo)       ██████████                         37.1 ms
+500 files (~40k LOC, warm cache)      ██████████████████████████████████ 133.2 ms
+500 files (~40k LOC, cold scan)       ████████████████████████████████████████ 154.7 ms
 ```
 
 ### Footprint & Runtime Overhead
@@ -187,9 +191,12 @@ flowchart LR
 | `zdoctor scan [PATH] --score` | Print only the 0–100 integer score (ideal for shell scripts and CI) |
 | `zdoctor scan [PATH] --format json` | Emit machine-readable JSON report (reusable as `--baseline`) |
 | `zdoctor scan [PATH] --format sarif` | Emit SARIF 2.1.0 report for GitHub Code Scanning and editors |
+| `zdoctor scan [PATH] --format html --output report.html` | Generate standalone zero-CDN Kurohi interactive HTML dashboard |
+| `zdoctor scan [PATH] --no-cache` | Bypass `.zdoctor-cache.json` incremental per-file cache |
 | `zdoctor scan [PATH] --diff origin/main --scope lines` | Scope diagnostics strictly to changed Git diff lines (`files`, `lines`, or `contextual`) |
 | `zdoctor scan [PATH] --fix` | Apply safe native & built-in auto-fixes and print before/after score delta |
-| `zdoctor scan [PATH] --baseline base.json` | Report only newly introduced regressions using fingerprint matching |
+| `zdoctor scan [PATH] --baseline base.json` | Report only new findings vs saved JSON report |
+| `zdoctor ci install\|print [PATH]` | Generate `.github/workflows/zdoctor.yml` with SARIF upload & PR gating |
 | `zdoctor detect [PATH] [--json]` | Inspect detected stacks, frameworks, subprojects, and `zpkg` metadata |
 | `zdoctor rules [list [STACK]] [--json]` | List all 58 built-in diagnostic rules or filter by stack |
 | `zdoctor rules explain <RULE_ID>` | Display rationale, bad/good code examples, and remediation recipe |
@@ -254,8 +261,9 @@ blood check && blood lint && blood build zdoctor.main -o ./zdoctor
 
 - [x] Core polyglot workspace detector, 48 built-in rules across 6 stacks + universal (`v0.0.1`, see [`CHANGELOG.md`](./CHANGELOG.md))
 - [x] String/comment-aware masking, Blood Stack #7 (`58` rules + `13` engines), hunk-level `--scope files|lines|contextual`, safe `--fix`, `zpkg` stack-drift checks, `install.sh`, and CI (`v0.1.0`)
-- [ ] Interactive terminal UI mode (`pkg/tui`) and persistent incremental file cache (`pkg/bsqlite`)
-- [ ] Watch mode (`zdoctor watch`) and standalone HTML interactive report (`--format html`)
+- [x] Incremental scan cache (`.zdoctor-cache.json`), standalone Kurohi `--format html` dashboard, `zdoctor ci install`, and prebuilt GitHub Releases (`v0.2.0`)
+- [ ] Interactive terminal UI mode (`zdoctor tui` via `pkg/tui`) and `mtime`-indexed fast-stat cache
+- [ ] Live watch mode (`zdoctor watch` via `pkg/watch`)
 
 **Contributing:** Fork the repo, create a feature branch (`feat/your-change`), ensure `blood test && blood check && blood lint` passes cleanly, and open a pull request.
 
@@ -287,7 +295,7 @@ blood check && blood lint && blood build zdoctor.main -o ./zdoctor
 </div>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/RELEASE-v0.1.0-ff2414?style=for-the-badge&labelColor=0d090a
+[release-shield]: https://img.shields.io/badge/RELEASE-v0.2.0-ff2414?style=for-the-badge&labelColor=0d090a
 [release-url]: ./CHANGELOG.md
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/aswin402/zdoctor/ci.yml?style=for-the-badge&labelColor=0d090a&color=5ee6b0&label=CI
 [ci-url]: https://github.com/aswin402/zdoctor/actions

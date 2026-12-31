@@ -1,6 +1,6 @@
 namespace zdoctor.cli
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 priv fn write_out_text(s: str) needs { std.sys.Stdio } {
     match try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) {
@@ -24,11 +24,12 @@ priv fn print_help() needs { std.sys.Stdio } {
     h.push("  zdoctor rules explain <RULE_ID>    Show rationale, examples & fix recipe\n")
     h.push("  zdoctor init [PATH]                Create starter zdoctor.json config\n")
     h.push("  zdoctor init-skill [PATH]          Write AI coding agent SKILL.md\n")
+    h.push("  zdoctor ci install|print [PATH]    Generate GitHub Actions SARIF + PR gate\n")
     h.push("  zdoctor mcp                        Run native MCP JSON-RPC stdio server\n\n")
     h.push("SCAN OPTIONS:\n")
     h.push("  -v, --verbose                      Show fix suggestions and full diagnostic list\n")
     h.push("  --score                            Print only the 0-100 integer score\n")
-    h.push("  --format terminal|json|sarif|md    Output format (default: terminal)\n")
+    h.push("  --format terminal|json|sarif|md|html  Output format (default: terminal)\n")
     h.push("  --output PATH                      Write rendered report to file\n")
     h.push("  --diff [REF]                       Scope to git-changed files/hunks (default: HEAD)\n")
     h.push("  --scope files|lines|contextual     Granularity for --diff (default: files)\n")
@@ -37,6 +38,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     h.push("  --threshold N                      Minimum passing score (default: 75)\n")
     h.push("  --stack NAME                       Only scan one stack (react|flutter|python|rust|bun|hono|blood)\n")
     h.push("  --no-external                      Run built-in Blood rules only (ultra-fast)\n")
+    h.push("  --no-cache                         Bypass incremental .zdoctor-cache.json\n")
     h.push("  --no-lint / --no-types             Disable lint or type-checking passes\n")
     h.push("  --no-dead-code / --no-security     Disable dead-code or security/CVE passes\n")
     h.push("  --no-custom                        Disable built-in Blood rules\n")
@@ -182,6 +184,50 @@ priv fn run_init_skill(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs }
     }
 }
 
+priv fn run_ci(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let sub = if args.len() > 1u64 { args[1u64].clone() } else { "install" }
+    let dir = "."
+    let threshold: u64 = 75u64
+
+    let i: u64 = 2u64
+    let n = args.len()
+    while i < n {
+        let a = args[i].clone()
+        if a == "--threshold" && i + 1u64 < n {
+            i += 1u64
+            let tv_opt: Option<u64> = try std.num.parse_u64(args[i])
+            if tv_opt is .Some(tv) {
+                threshold = tv
+            }
+        } else if !a.starts_with("-") {
+            dir = a
+        }
+        i += 1u64
+    }
+
+    if sub == "print" {
+        let units = zdoctor.detector.detect_workspace(dir)
+        write_out_text(zdoctor.ci_setup.render_github_workflow(units, threshold))
+        return 0u8
+    }
+
+    if sub == "install" {
+        match try zdoctor.ci_setup.install_github_workflow(dir, threshold) {
+            .Ok(wf_path) => {
+                write_line("Created $wf_path")
+                return 0u8
+            }
+            .Err(_) => {
+                std.sys.Stdio.eprintln("zdoctor: failed to write GitHub Actions workflow in $dir")
+                return 1u8
+            }
+        }
+    }
+
+    std.sys.Stdio.eprintln("zdoctor: unknown ci subcommand '$sub' (use 'install' or 'print')")
+    2u8
+}
+
 priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let opts = zdoctor.scanner.default_scan_options(".")
     let verbose = false
@@ -204,6 +250,8 @@ priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio
             do_fix = true
         } else if a == "--no-external" {
             opts.no_external = true
+        } else if a == "--no-cache" {
+            opts.no_cache = true
         } else if a == "--no-lint" {
             opts.no_lint = true
         } else if a == "--no-types" {
@@ -305,6 +353,8 @@ priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio
         "${zdoctor.reporter.render_json(report)}\n"
     } else if format == "sarif" {
         zdoctor.reporter.render_sarif(report)
+    } else if format == "html" {
+        zdoctor.html_reporter.render_html(report)
     } else if format == "md" || format == "markdown" {
         zdoctor.reporter.render_neededfix_md(report)
     } else {
@@ -365,6 +415,9 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
     }
     if first == "init-skill" {
         return run_init_skill(args)
+    }
+    if first == "ci" {
+        return run_ci(args)
     }
     if first == "mcp" {
         return zdoctor.mcp.serve_stdio()

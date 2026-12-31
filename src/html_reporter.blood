@@ -1,0 +1,175 @@
+namespace zdoctor.html_reporter
+
+pub fn html_escape(s: str) -> str {
+    let step1 = s.replace("&", "&amp;")
+    let step2 = step1.replace("<", "&lt;")
+    let step3 = step2.replace(">", "&gt;")
+    let step4 = step3.replace("\"", "&quot;")
+    step4.replace("'", "&#39;")
+}
+
+priv fn score_color_hex(score: u64) -> str {
+    if score >= 75u64 {
+        return "#5ee6b0"
+    }
+    if score >= 50u64 {
+        return "#ffd07b"
+    }
+    "#ff2414"
+}
+
+priv fn sev_badge_class(sev: str) -> str {
+    if sev == "critical" {
+        return "sev-crit"
+    }
+    if sev == "error" {
+        return "sev-err"
+    }
+    if sev == "warning" {
+        return "sev-warn"
+    }
+    "sev-info"
+}
+
+pub fn render_html(report: zdoctor.model.ScanReport) -> str {
+    let s = report.summary
+    let accent = score_color_hex(s.score)
+    let dash_offset = 314u64 - ((s.score * 314u64) / 100u64)
+    let status_badge = if s.passed { "PASS" } else { "FAIL" }
+    let status_cls = if s.passed { "pill-pass" } else { "pill-fail" }
+
+    let out = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
+    out.push("<meta charset=\"utf-8\" />\n")
+    out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n")
+    out.push("<title>zdoctor Health Report — ${s.score}/100 (${html_escape(s.label)})</title>\n")
+    out.push("<style>\n")
+    out.push(":root{--bg:#0c090a;--surface:#151112;--surface-2:#1d1719;--border:#2b2225;--text:#f2ecec;--muted:#a99ea1;--blood:#ff2414;--ember:#ff8c42;--gold:#ffd07b;--mint:#5ee6b0;--cyan:#78dcff;}\n")
+    out.push("*{box-sizing:border-box;}body{margin:0;background:var(--bg);color:var(--text);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5;}\n")
+    out.push(".wrap{max-width:1120px;margin:0 auto;padding:32px 20px 64px;}\n")
+    out.push(".header{display:flex;flex-wrap:wrap;gap:24px;align-items:center;justify-content:space-between;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:24px 28px;margin-bottom:24px;}\n")
+    out.push(".brand h1{margin:0;font-size:28px;letter-spacing:-0.02em;}.brand p{margin:6px 0 0;color:var(--muted);font-size:14px;}\n")
+    out.push(".gauge-wrap{display:flex;align-items:center;gap:20px;}\n")
+    out.push(".score-meta{display:flex;flex-direction:column;gap:6px;}\n")
+    out.push(".pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:0.04em;}\n")
+    out.push(".pill-pass{background:rgba(94,230,176,.14);color:var(--mint);border:1px solid rgba(94,230,176,.35);}\n")
+    out.push(".pill-fail{background:rgba(255,36,20,.14);color:var(--blood);border:1px solid rgba(255,36,20,.35);}\n")
+    out.push(".kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:24px;}\n")
+    out.push(".kpi{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px;}\n")
+    out.push(".kpi .num{font-size:26px;font-weight:800;}.kpi .lbl{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;}\n")
+    out.push(".grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:24px;}\n")
+    out.push(".card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;}\n")
+    out.push(".card h2{margin:0 0 14px;font-size:16px;letter-spacing:0.01em;}\n")
+    out.push(".cat-row{display:grid;grid-template-columns:110px 1fr 56px;align-items:center;gap:10px;margin:8px 0;font-size:13px;}\n")
+    out.push(".bar{height:8px;background:var(--surface-2);border-radius:999px;overflow:hidden;}.bar>span{display:block;height:100%;border-radius:999px;}\n")
+    out.push(".chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;}\n")
+    out.push(".chip{background:var(--surface-2);border:1px solid var(--border);color:var(--text);padding:6px 12px;border-radius:999px;font-size:12px;cursor:pointer;}\n")
+    out.push(".chip.active{border-color:var(--ember);color:var(--gold);background:rgba(255,140,66,.12);}\n")
+    out.push(".controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px;}\n")
+    out.push(".search{flex:1;min-width:220px;background:var(--surface-2);border:1px solid var(--border);color:var(--text);padding:8px 12px;border-radius:8px;font-size:13px;}\n")
+    out.push(".diag{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px 16px;margin-bottom:10px;}\n")
+    out.push(".diag-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;}\n")
+    out.push(".sev{padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;text-transform:uppercase;}\n")
+    out.push(".sev-crit{background:rgba(255,36,20,.2);color:#ff6b60;}.sev-err{background:rgba(255,140,66,.2);color:var(--ember);}\n")
+    out.push(".sev-warn{background:rgba(255,208,123,.18);color:var(--gold);}.sev-info{background:rgba(120,220,255,.16);color:var(--cyan);}\n")
+    out.push(".rule-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;font-size:13px;}\n")
+    out.push(".loc{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--muted);}\n")
+    out.push(".msg{margin:8px 0 4px;font-size:14px;}.fix{margin:4px 0 0;font-size:13px;color:var(--cyan);}\n")
+    out.push(".copy-btn{background:transparent;border:1px solid var(--border);color:var(--muted);border-radius:6px;padding:3px 8px;font-size:11px;cursor:pointer;}\n")
+    out.push(".copy-btn:hover{border-color:var(--gold);color:var(--gold);}\n")
+    out.push(".tag{font-size:11px;color:var(--muted);background:var(--surface);padding:2px 7px;border-radius:6px;border:1px solid var(--border);}\n")
+    out.push("table{width:100%;border-collapse:collapse;font-size:13px;}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--border);}th{color:var(--muted);font-weight:600;}\n")
+    out.push("footer{margin-top:32px;text-align:center;color:var(--muted);font-size:12px;}\n")
+    out.push("</style>\n</head>\n<body>\n<div class=\"wrap\">\n")
+
+    // Header + SVG radial gauge
+    out.push("<header class=\"header\">\n<div class=\"brand\">\n")
+    out.push("<h1>zdoctor <span style=\"color:var(--muted);font-weight:400;font-size:16px;\">v${html_escape(report.version)}</span></h1>\n")
+    out.push("<p>Target: <code>${html_escape(report.root)}</code> · 100% Offline Native Blood Code Health Report</p>\n")
+    out.push("</div>\n<div class=\"gauge-wrap\">\n")
+    out.push("<svg width=\"116\" height=\"116\" viewBox=\"0 0 120 120\" aria-label=\"Health score ${s.score} out of 100\">\n")
+    out.push("<circle cx=\"60\" cy=\"60\" r=\"50\" fill=\"none\" stroke=\"#2b2225\" stroke-width=\"10\" />\n")
+    out.push("<circle cx=\"60\" cy=\"60\" r=\"50\" fill=\"none\" stroke=\"$accent\" stroke-width=\"10\" stroke-linecap=\"round\" stroke-dasharray=\"314\" stroke-dashoffset=\"$dash_offset\" transform=\"rotate(-90 60 60)\" />\n")
+    out.push("<text x=\"60\" y=\"66\" text-anchor=\"middle\" fill=\"#f2ecec\" font-size=\"28\" font-weight=\"800\">${s.score}</text>\n")
+    out.push("</svg>\n<div class=\"score-meta\">\n")
+    out.push("<div><span class=\"pill $status_cls\">$status_badge</span></div>\n")
+    out.push("<div style=\"font-size:18px;font-weight:700;color:$accent;\">${html_escape(s.label)}</div>\n")
+    out.push("<div style=\"font-size:12px;color:var(--muted);\">Threshold: ${s.threshold} / 100</div>\n")
+    out.push("</div>\n</div>\n</header>\n")
+
+    // KPI cards
+    out.push("<section class=\"kpis\">\n")
+    out.push("<div class=\"kpi\"><div class=\"num\" style=\"color:var(--blood);\">${s.critical}</div><div class=\"lbl\">Critical</div></div>\n")
+    out.push("<div class=\"kpi\"><div class=\"num\" style=\"color:var(--ember);\">${s.errors}</div><div class=\"lbl\">Errors</div></div>\n")
+    out.push("<div class=\"kpi\"><div class=\"num\" style=\"color:var(--gold);\">${s.warnings}</div><div class=\"lbl\">Warnings</div></div>\n")
+    out.push("<div class=\"kpi\"><div class=\"num\" style=\"color:var(--cyan);\">${s.dead_code}</div><div class=\"lbl\">Dead Code</div></div>\n")
+    out.push("<div class=\"kpi\"><div class=\"num\" style=\"color:var(--mint);\">${s.scanned_files}</div><div class=\"lbl\">Files Scanned</div></div>\n")
+    out.push("</section>\n")
+
+    // Categories + Top Fixes / Workspaces
+    out.push("<section class=\"grid2\">\n<div class=\"card\">\n<h2>Category Breakdown</h2>\n")
+    for cs in s.categories {
+        let ccol = score_color_hex(cs.score)
+        out.push("<div class=\"cat-row\"><span>${html_escape(cs.category)}</span><div class=\"bar\"><span style=\"width:${cs.score}%;background:$ccol;\"></span></div><span style=\"text-align:right;color:var(--muted);\">${cs.score}%</span></div>\n")
+    }
+    out.push("</div>\n<div class=\"card\">\n<h2>Detected Workspaces &amp; Analyzers</h2>\n<div class=\"chips\">\n")
+    for u in report.units {
+        let st = std.text.join(u.stacks, "+")
+        out.push("<span class=\"tag\">${html_escape(u.path)}: ${html_escape(st)}</span>\n")
+    }
+    out.push("</div>\n<table><thead><tr><th>Engine</th><th>Status</th><th>Detail</th></tr></thead><tbody>\n")
+    for e in report.engines {
+        out.push("<tr><td><code>${html_escape(e.engine)}</code></td><td>${html_escape(e.status)}</td><td style=\"color:var(--muted);\">${html_escape(e.detail)}</td></tr>\n")
+    }
+    out.push("</tbody></table>\n</div>\n</section>\n")
+
+    if !s.top_fixes.is_empty() {
+        out.push("<section class=\"card\" style=\"margin-bottom:24px;\">\n<h2>Highest-Impact Priority Fixes</h2>\n")
+        out.push("<table><thead><tr><th>Rule</th><th>Severity</th><th>Count</th><th>Est. Gain</th><th>Suggested Action</th></tr></thead><tbody>\n")
+        for tf in s.top_fixes {
+            out.push("<tr><td><code>${html_escape(tf.rule_id)}</code></td><td>${html_escape(tf.severity)}</td><td>${tf.count}</td><td style=\"color:var(--mint);\">+${tf.impact_points} pts</td><td>${html_escape(tf.suggestion)}</td></tr>\n")
+        }
+        out.push("</tbody></table>\n</section>\n")
+    }
+
+    // Interactive Diagnostics section
+    out.push("<section class=\"card\">\n<h2>Diagnostics (<span id=\"shown-count\">${report.diagnostics.len()}</span> / ${report.diagnostics.len()})</h2>\n")
+    out.push("<div class=\"controls\">\n")
+    out.push("<div class=\"chips\" style=\"margin:0;\">\n")
+    out.push("<button class=\"chip active\" data-sev=\"all\">All</button>\n")
+    out.push("<button class=\"chip\" data-sev=\"critical\">Critical</button>\n")
+    out.push("<button class=\"chip\" data-sev=\"error\">Errors</button>\n")
+    out.push("<button class=\"chip\" data-sev=\"warning\">Warnings</button>\n")
+    out.push("<button class=\"chip\" data-sev=\"info\">Info</button>\n")
+    out.push("</div>\n")
+    out.push("<input id=\"q\" class=\"search\" type=\"search\" placeholder=\"Filter by file, rule, stack, or message...\" />\n")
+    out.push("</div>\n<div id=\"diag-list\">\n")
+
+    if report.diagnostics.is_empty() {
+        out.push("<p style=\"color:var(--mint);\">No issues detected. Codebase health is 100/100.</p>\n")
+    } else {
+        for d in report.diagnostics {
+            let bcls = sev_badge_class(d.severity)
+            let prompt_txt = "Fix ${d.rule_id} at ${d.file}:${d.line}: ${d.message}. Suggested fix: ${d.suggestion}"
+            out.push("<article class=\"diag\" data-sev=\"${html_escape(d.severity)}\" data-search=\"${html_escape(d.rule_id)} ${html_escape(d.file)} ${html_escape(d.stack)} ${html_escape(d.category)} ${html_escape(d.message)}\">\n")
+            out.push("<div class=\"diag-top\"><div><span class=\"sev $bcls\">${html_escape(d.severity)}</span> <span class=\"rule-id\">${html_escape(d.rule_id)}</span> <span class=\"tag\">${html_escape(d.stack)}</span> <span class=\"tag\">${html_escape(d.source)}</span></div>\n")
+            out.push("<div><span class=\"loc\">${html_escape(d.file)}:${d.line}:${d.column}</span> <button class=\"copy-btn\" data-prompt=\"${html_escape(prompt_txt)}\">Copy AI Prompt</button></div></div>\n")
+            out.push("<p class=\"msg\">${html_escape(d.message)}</p>\n")
+            if !d.suggestion.is_empty() {
+                out.push("<p class=\"fix\">Fix: ${html_escape(d.suggestion)}</p>\n")
+            }
+            out.push("</article>\n")
+        }
+    }
+
+    out.push("</div>\n</section>\n")
+    out.push("<footer>Generated offline by <strong>zdoctor v${html_escape(report.version)}</strong> — Native Blood Universal Code Health Doctor</footer>\n")
+    out.push("</div>\n")
+    out.push("<script>\n")
+    out.push("const chips=document.querySelectorAll('.chip[data-sev]');const q=document.getElementById('q');const items=Array.from(document.querySelectorAll('.diag'));const cnt=document.getElementById('shown-count');let activeSev='all';\n")
+    out.push("function apply(){const term=(q.value||'').toLowerCase();let n=0;for(const el of items){const okSev=activeSev==='all'||el.dataset.sev===activeSev;const okQ=!term||(el.dataset.search||'').toLowerCase().includes(term);el.style.display=(okSev&&okQ)?'':'none';if(okSev&&okQ)n++;}cnt.textContent=String(n);}\n")
+    out.push("chips.forEach(c=>c.addEventListener('click',()=>{chips.forEach(x=>x.classList.remove('active'));c.classList.add('active');activeSev=c.dataset.sev;apply();}));\n")
+    out.push("q.addEventListener('input',apply);\n")
+    out.push("document.querySelectorAll('.copy-btn').forEach(b=>b.addEventListener('click',()=>{navigator.clipboard&&navigator.clipboard.writeText(b.dataset.prompt||'');const old=b.textContent;b.textContent='Copied';setTimeout(()=>{b.textContent=old;},1200);}));\n")
+    out.push("</script>\n</body>\n</html>\n")
+    out
+}

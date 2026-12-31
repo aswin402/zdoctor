@@ -289,7 +289,7 @@ test "offline scorer normalizes by repo size and baseline filters only new regre
 
     // Baseline containing d1 only -> filtering [d1, d2] leaves only new regression d2
     let base_report = zdoctor.model.ScanReport {
-        version: "0.1.0",
+        version: "0.2.0",
         root: ".",
         diff_ref: "",
         baseline_path: "",
@@ -470,4 +470,79 @@ test "should_ignore_path uses path-segment boundaries and does not skip .blood o
     assert !zdoctor.fs_walk.should_ignore_path("src/main.blood", pats)
     assert !zdoctor.fs_walk.should_ignore_path("src/zdoctor_tests.blood", pats)
     assert !zdoctor.fs_walk.should_ignore_path("src/distance.ts", pats)
+}
+
+test "incremental scan cache hits unchanged files and invalidates modified files" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("cached_ws/src")?
+        std.sys.write_text("cached_ws/Cargo.toml", "[package]\nname = \"demo\"\n")?
+        std.sys.write_text("cached_ws/src/lib.rs", "pub fn f() { let _ = Some(1).unwrap(); }\n")?
+
+        let opts = zdoctor.scanner.default_scan_options("cached_ws")
+        opts.no_external = true
+
+        // First scan populates .zdoctor-cache.json (cold)
+        let r1 = zdoctor.scanner.scan_workspace(opts)
+        assert std.sys.Fs.exists("cached_ws/.zdoctor-cache.json")?
+        assert r1.diagnostics.len() == 1u64
+        assert !r1.engines[0u64].detail.contains("cached")
+
+        // Second scan reuses cached entries (warm)
+        let r2 = zdoctor.scanner.scan_workspace(opts)
+        assert r2.diagnostics.len() == 1u64
+        assert r2.engines[0u64].detail.contains("cached")
+
+        // Editing the file invalidates its cache entry and clears the diagnostic
+        std.sys.write_text("cached_ws/src/lib.rs", "pub fn f() -> Option<i32> { Some(1) }\n")?
+        let r3 = zdoctor.scanner.scan_workspace(opts)
+        assert r3.diagnostics.is_empty()
+        assert r3.summary.score == 100u64
+    }
+}
+
+test "html reporter renders standalone Kurohi dashboard and escapes HTML payloads" {
+    let xss_diag = zdoctor.model.make_diag(
+        "react/dangerously-set-inner-html",
+        "react",
+        "security",
+        "critical",
+        "src/<evil>.tsx",
+        4u64,
+        2u64,
+        "Found <script>alert('xss')</script>",
+        "Render JSX instead",
+        "zdoctor",
+        "dangerouslySetInnerHTML",
+    )
+    let summary = zdoctor.scorer.compute_summary([xss_diag.clone()], 5u64, 75u64)
+    let report = zdoctor.model.ScanReport {
+        version: "0.2.0",
+        root: ".",
+        diff_ref: "",
+        baseline_path: "",
+        units: [],
+        engines: [],
+        summary: summary,
+        diagnostics: [xss_diag],
+    }
+    let html = zdoctor.html_reporter.render_html(report)
+    assert html.starts_with("<!DOCTYPE html>")
+    assert html.contains("zdoctor v0.2.0")
+    assert html.contains("Copy AI Prompt")
+    assert html.contains("&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;")
+    assert !html.contains("<script>alert('xss')</script>")
+}
+
+test "ci install generates GitHub Actions SARIF workflow for detected stacks" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("ci_app")?
+        std.sys.write_text("ci_app/package.json", "{\"dependencies\":{\"hono\":\"^5.0.0\"}}")?
+        let path = zdoctor.ci_setup.install_github_workflow("ci_app", 80u64)?
+        assert path == "ci_app/.github/workflows/zdoctor.yml"
+        let wf = std.sys.Fs.read_text(path)?
+        assert wf.contains("detected stacks: hono")
+        assert wf.contains("--scope contextual")
+        assert wf.contains("upload-sarif@v3")
+        assert wf.contains("--threshold 80")
+    }
 }

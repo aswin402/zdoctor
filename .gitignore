@@ -14,3 +14,5 @@ Thumbs.db
 .blood/
 /zdoctor
 NEEDEDFIX.md
+.zdoctor-cache.json
+zdoctor.sarif

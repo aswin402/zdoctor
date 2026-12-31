@@ -4,6 +4,26 @@ All notable changes to **zdoctor** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2.0] - 2026-12-31
+
+### Added
+
+- **Incremental Scan Cache (`src/cache.blood`)**:
+  - Content-hashed per-file Layer 2 caching (`.zdoctor-cache.json`) keyed by `FNV-1a` content hash + ruleset/version fingerprint, with lazy line splitting (`collect_source_files_lazy`) so unchanged files skip line tokenization and rule evaluation.
+  - Enabled by default (`--no-cache` to bypass) and reports warm cache hits in the analyzer summary (`31 cached`).
+- **Standalone Zero-CDN Kurohi HTML Dashboard (`src/html_reporter.blood`, `--format html`)**:
+  - Generates a self-contained dark Kurohi Obsidian HTML5 report with SVG radial health gauge, KPI cards, category bars, Highest-Impact Fixes table, interactive client-side severity/search filtering, one-click **Copy AI Prompt** buttons, and strict HTML escaping for all dynamic fields.
+- **One-Command GitHub Actions CI Setup (`src/ci_setup.blood`, `zdoctor ci install|print`)**:
+  - Detects project stacks and generates `.github/workflows/zdoctor.yml` running contextual PR diff checks (`--diff origin/<base> --scope contextual`), SARIF 2.1.0 upload to GitHub Code Scanning (`upload-sarif@v3`), and `$GITHUB_STEP_SUMMARY` score badges.
+- **Prebuilt-First Installer & Automated GitHub Releases (`install.sh`, `.github/workflows/ci.yml`)**:
+  - `install.sh` now downloads SHA-256-verified prebuilt portable binaries (`zdoctor-linux-x86_64`, `linux-arm64`, `macos-arm64`) from GitHub Releases first (no Blood compiler required) and falls back cleanly to `blood build` from source.
+  - Added automated `release` workflow job on `v*` tags building portable `BLOOD_CPU=generic` binaries + `SHA256SUMS.txt`.
+
+### Changed
+
+- Expanded offline Blood test suite from 17 to **20 passing suites** (adding cache hit/miss/invalidation, HTML XSS escaping, and `ci install` tests).
+- Updated `.gitignore` to ignore `.zdoctor-cache.json` and `zdoctor.sarif`.
+
 ## [v0.1.0] - 2026-12-31
 
 ### Added
@@ -68,5 +88,6 @@ Initial release of **zdoctor** — a 100% offline, zero-telemetry universal code
 - **Branding & Documentation**:
   - Kurohi Master `README.md` with custom Japanese Neo-Traditional Ink & Watercolor logo emblem (`assets/logo.png`), dark/light panoramic hero banners (`assets/hero-dark.jpg`, `assets/hero-light.jpg`), and Sumi-e wave footers.
 
+[v0.2.0]: https://github.com/aswin402/zdoctor/compare/v0.1.0...v0.2.0
 [v0.1.0]: https://github.com/aswin402/zdoctor/compare/v0.0.1...v0.1.0
 [v0.0.1]: https://github.com/aswin402/zdoctor/releases/tag/v0.0.1

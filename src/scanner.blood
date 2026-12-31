@@ -1,6 +1,6 @@
 namespace zdoctor.scanner
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 @derive(std.Eq)
 pub struct ScanOptions {
@@ -18,6 +18,7 @@ pub struct ScanOptions {
     no_security: bool
     no_custom: bool
     no_md: bool
+    no_cache: bool
 }
 
 pub fn default_scan_options(root: str) -> ScanOptions {
@@ -36,6 +37,7 @@ pub fn default_scan_options(root: str) -> ScanOptions {
         no_security: false,
         no_custom: false,
         no_md: false,
+        no_cache: false,
     }
 }
 
@@ -167,7 +169,7 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
     }
 
     let units = zdoctor.detector.detect_workspace(opts.root)
-    let files = zdoctor.fs_walk.collect_source_files(opts.root, cfg.ignore_files)
+    let files = zdoctor.fs_walk.collect_source_files_lazy(opts.root, cfg.ignore_files)
     let scanned_files = files.len()
 
     let all_diags: Vec<zdoctor.model.Diagnostic> = []
@@ -208,32 +210,92 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
     let has_pino = zdoctor.detector.has_framework(units, "pino")
     let is_nextjs = zdoctor.detector.has_framework(units, "nextjs")
 
-    // Layer 2: Parallel built-in native Blood rules
+    // Layer 2: Parallel built-in native Blood rules with incremental file cache
     if cfg.custom_rules {
-        let tasks: Vec<FileRuleTask> = []
-        for sf in move files {
-            tasks.push(FileRuleTask {
-                sf: move sf,
-                run_python: run_python,
-                run_hono: run_hono,
-                run_bun: run_bun,
-                run_react: run_react,
-                run_flutter: run_flutter,
-                run_rust: run_rust,
-                run_blood: run_blood,
-                has_structlog: has_structlog,
-                has_pino: has_pino,
-                is_nextjs: is_nextjs,
-            })
+        let ruleset_hash = zdoctor.cache.compute_ruleset_hash(
+            VERSION,
+            run_python,
+            run_hono,
+            run_bun,
+            run_react,
+            run_flutter,
+            run_rust,
+            run_blood,
+            has_structlog,
+            has_pino,
+            is_nextjs,
+        )
+        let cache_map: Map<str, zdoctor.cache.CacheFileEntry> = if opts.no_cache {
+            Map.new()
+        } else {
+            zdoctor.cache.load_cache_map(opts.root, VERSION, ruleset_hash)
         }
 
-        let per_file_results = std.tasks.par_map(tasks.view_of(), |t: FileRuleTask| { run_file_task(t) })
+        let tasks: Vec<FileRuleTask> = []
+        let miss_paths: Vec<str> = []
+        let miss_hashes: Vec<str> = []
+        let next_cache_entries: Vec<zdoctor.cache.CacheFileEntry> = []
+        let cache_hits: u64 = 0u64
         let native_count: u64 = 0u64
-        for batch in move per_file_results {
-            for d in move batch {
-                native_count += 1u64
-                all_diags.push(move d)
+
+        for sf in move files {
+            let rel_k = sf.rel_path.clone()
+            let chash = zdoctor.cache.compute_content_hash(sf.content)
+            let hit = false
+            if !opts.no_cache {
+                if cache_map.lookup(rel_k) is .Some(cached_entry) {
+                    if cached_entry.content_hash == chash {
+                        hit = true
+                        cache_hits += 1u64
+                        for d in cached_entry.diagnostics {
+                            native_count += 1u64
+                            all_diags.push(d.clone())
+                        }
+                        next_cache_entries.push(move cached_entry)
+                    }
+                }
             }
+            if !hit {
+                miss_paths.push(rel_k)
+                miss_hashes.push(chash)
+                sf.lines = sf.content.lines()
+                tasks.push(FileRuleTask {
+                    sf: move sf,
+                    run_python: run_python,
+                    run_hono: run_hono,
+                    run_bun: run_bun,
+                    run_react: run_react,
+                    run_flutter: run_flutter,
+                    run_rust: run_rust,
+                    run_blood: run_blood,
+                    has_structlog: has_structlog,
+                    has_pino: has_pino,
+                    is_nextjs: is_nextjs,
+                })
+            }
+        }
+
+        let cache_misses = tasks.len()
+        if cache_misses > 0u64 {
+            let per_file_results = std.tasks.par_map(tasks.view_of(), |t: FileRuleTask| { run_file_task(t) })
+            for idx in 0u64..per_file_results.len() {
+                let batch = per_file_results[idx].clone()
+                for d in batch {
+                    native_count += 1u64
+                    all_diags.push(d.clone())
+                }
+                if !opts.no_cache {
+                    next_cache_entries.push(zdoctor.cache.CacheFileEntry {
+                        rel_path: miss_paths[idx].clone(),
+                        content_hash: miss_hashes[idx].clone(),
+                        diagnostics: batch,
+                    })
+                }
+            }
+        }
+
+        if !opts.no_cache && (cache_misses > 0u64 || cache_hits != cache_map.len()) {
+            zdoctor.cache.save_cache(opts.root, VERSION, ruleset_hash, move next_cache_entries)
         }
 
         let zpkg_diags = zdoctor.rules_universal.check_workspace_zpkg(opts.root, units)
@@ -249,13 +311,19 @@ pub fn scan_workspace(opts: ScanOptions) -> zdoctor.model.ScanReport needs { std
             }
         }
 
+        let detail_txt = if cache_hits > 0u64 {
+            "$native_count finding(s) across $scanned_files file(s) ($cache_hits cached)"
+        } else {
+            "$native_count finding(s) across $scanned_files file(s)"
+        }
+
         engine_statuses.push(zdoctor.model.EngineStatus {
             engine: "zdoctor-native",
             stack: "all",
             unit_path: ".",
             status: "ok",
             findings: native_count,
-            detail: "$native_count finding(s) across $scanned_files file(s)",
+            detail: detail_txt,
         })
     }
 
