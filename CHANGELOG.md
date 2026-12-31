@@ -4,6 +4,24 @@ All notable changes to **zdoctor** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3.0] - 2026-12-31
+
+### Added
+
+- **Fast-Stat `(mtime, size)` Incremental Cache (`src/fs_walk.blood`, `src/cache.blood`, `src/scanner.blood`)**:
+  - Checks `std.sys.Fs.lstat` `(mtime_ns, len)` *before* opening or reading files, skipping disk I/O completely for unchanged source files while falling back transparently to `FNV-1a` content hashing on virtual filesystems (`mtime_ns == 0`) or touched files.
+  - Delivers a measured **6.83× warm speedup** on 500-file (~40,000 LOC) polyglot monorepos (**172.4 ms** cold -> **25.2 ms** warm, `22.8 ms` min).
+- **Live Watch Mode (`src/watch.blood`, `zdoctor watch [PATH]`)**:
+  - Continuously monitors the workspace via lightweight stat-tree signatures (`--interval MS`, `--cycles N`, `--no-clear`, `--no-color`, `--stack`), automatically re-scanning only modified files through the fast-stat cache and printing live score deltas (`+N pts` / `-N pts`).
+- **Native Interactive Terminal Browser (`src/tui.blood`, `zdoctor tui [PATH]`)**:
+  - Zero-dependency interactive TUI built directly on Blood’s `std.sys.Tty` (`raw_mode` / `restore` with `defer` cleanup) and alternate screen buffer.
+  - Supports keyboard navigation (`j`/`k`/arrows), severity filter cycling (`s`), inline rule explanation drawer (`e`/`Enter`), AI agent fix prompt preview (`p`), live safe `--fix` (`f`), live rescan (`r`), and graceful non-TTY piped fallback.
+
+### Changed
+
+- Refactored `zdoctor.cache.compute_ruleset_hash` to take a structured `RulesetFlags` value.
+- Expanded offline Blood test suite from 20 to **23 passing suites** (adding fast-stat predicate, watch tree-signature, CLI watch, and full TUI state-machine tests).
+
 ## [v0.2.0] - 2026-12-31
 
 ### Added
@@ -88,6 +106,7 @@ Initial release of **zdoctor** — a 100% offline, zero-telemetry universal code
 - **Branding & Documentation**:
   - Kurohi Master `README.md` with custom Japanese Neo-Traditional Ink & Watercolor logo emblem (`assets/logo.png`), dark/light panoramic hero banners (`assets/hero-dark.jpg`, `assets/hero-light.jpg`), and Sumi-e wave footers.
 
+[v0.3.0]: https://github.com/aswin402/zdoctor/compare/v0.2.0...v0.3.0
 [v0.2.0]: https://github.com/aswin402/zdoctor/compare/v0.1.0...v0.2.0
 [v0.1.0]: https://github.com/aswin402/zdoctor/compare/v0.0.1...v0.1.0
 [v0.0.1]: https://github.com/aswin402/zdoctor/releases/tag/v0.0.1

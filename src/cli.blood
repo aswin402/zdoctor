@@ -1,6 +1,6 @@
 namespace zdoctor.cli
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 priv fn write_out_text(s: str) needs { std.sys.Stdio } {
     match try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) {
@@ -19,6 +19,8 @@ priv fn print_help() needs { std.sys.Stdio } {
     h.push("USAGE:\n")
     h.push("  zdoctor [PATH] [OPTIONS]           Scan workspace & score health (0-100)\n")
     h.push("  zdoctor scan [PATH] [OPTIONS]      Explicit scan subcommand\n")
+    h.push("  zdoctor watch [PATH] [OPTIONS]     Live-watch workspace and re-score on edits\n")
+    h.push("  zdoctor tui [PATH] [OPTIONS]       Interactive keyboard diagnostic browser\n")
     h.push("  zdoctor detect [PATH] [--json]     Detect polyglot stacks & frameworks\n")
     h.push("  zdoctor rules [list [STACK]]       List built-in diagnostic rules\n")
     h.push("  zdoctor rules explain <RULE_ID>    Show rationale, examples & fix recipe\n")
@@ -388,7 +390,74 @@ priv fn run_scan_cmd(args: Vec<str>, start_idx: u64) -> u8 needs { std.sys.Stdio
     0u8
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn run_watch_cmd(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let opts = zdoctor.scanner.default_scan_options(".")
+    opts.no_md = true
+    let wopts = zdoctor.watch.default_watch_options()
+
+    let i: u64 = 1u64
+    let n = args.len()
+    while i < n {
+        let a = args[i].clone()
+        if a == "--no-external" {
+            opts.no_external = true
+        } else if a == "--no-cache" {
+            opts.no_cache = true
+        } else if a == "--no-color" {
+            wopts.use_color = false
+        } else if a == "--no-clear" {
+            wopts.clear_screen = false
+        } else if a == "--quiet" {
+            wopts.verbose = false
+        } else if a == "--stack" && i + 1u64 < n {
+            i += 1u64
+            opts.stack_filter = args[i].clone()
+        } else if a == "--interval" && i + 1u64 < n {
+            i += 1u64
+            let ms_opt: Option<u64> = try std.num.parse_u64(args[i])
+            if ms_opt is .Some(ms) {
+                wopts.interval_ms = if ms < 50u64 { 50u64 } else { ms }
+            }
+        } else if a == "--cycles" && i + 1u64 < n {
+            i += 1u64
+            let c_opt: Option<u64> = try std.num.parse_u64(args[i])
+            if c_opt is .Some(c) {
+                wopts.max_cycles = c
+            }
+        } else if !a.starts_with("-") {
+            opts.root = a
+        }
+        i += 1u64
+    }
+
+    zdoctor.watch.run_watch(opts, wopts)
+}
+
+priv fn run_tui_cmd(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let opts = zdoctor.scanner.default_scan_options(".")
+    opts.no_md = true
+
+    let i: u64 = 1u64
+    let n = args.len()
+    while i < n {
+        let a = args[i].clone()
+        if a == "--no-external" {
+            opts.no_external = true
+        } else if a == "--no-cache" {
+            opts.no_cache = true
+        } else if a == "--stack" && i + 1u64 < n {
+            i += 1u64
+            opts.stack_filter = args[i].clone()
+        } else if !a.starts_with("-") {
+            opts.root = a
+        }
+        i += 1u64
+    }
+
+    zdoctor.tui.run_tui(opts)
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     if args.is_empty() {
         return run_scan_cmd(args, 0u64)
     }
@@ -403,6 +472,12 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
     }
     if first == "scan" {
         return run_scan_cmd(args, 1u64)
+    }
+    if first == "watch" {
+        return run_watch_cmd(args)
+    }
+    if first == "tui" {
+        return run_tui_cmd(args)
     }
     if first == "detect" {
         return run_detect(args)

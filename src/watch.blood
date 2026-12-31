@@ -1,0 +1,123 @@
+namespace zdoctor.watch
+
+@derive(std.Eq)
+pub struct WatchOptions {
+    interval_ms: u64
+    max_cycles: u64
+    verbose: bool
+    use_color: bool
+    clear_screen: bool
+}
+
+pub fn default_watch_options() -> WatchOptions {
+    WatchOptions {
+        interval_ms: 500u64,
+        max_cycles: 0u64,
+        verbose: true,
+        use_color: true,
+        clear_screen: true,
+    }
+}
+
+pub fn compute_tree_signature(metas: Vec<zdoctor.fs_walk.FileMeta>) -> str {
+    let entries: Vec<str> = []
+    for m in metas {
+        entries.push("${m.rel_path}|${m.size}|${m.mtime_ns}")
+    }
+    entries.sort()
+    let joined = std.text.join(entries, "\n")
+    let h = std.hash.fnv1a(std.bytes.of_str(joined).view_of())
+    std.text.fmt_hex_u64(h, 16u64)
+}
+
+priv fn write_out(s: str) needs { std.sys.Stdio } {
+    match try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of()) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+}
+
+pub fn render_watch_banner(
+    report: zdoctor.model.ScanReport,
+    prev_score: Option<u64>,
+    scan_num: u64,
+    interval_ms: u64,
+    verbose: bool,
+    use_color: bool,
+    clear_screen: bool,
+) -> str {
+    let out = ""
+    if clear_screen {
+        out.push("\u{1b}[2J\u{1b}[H")
+    }
+    let delta_str = match prev_score {
+        .Some(prev) => {
+            if report.summary.score > prev {
+                "  [+${report.summary.score - prev} pts]"
+            } else if report.summary.score < prev {
+                "  [-${prev - report.summary.score} pts]"
+            } else {
+                "  [no change]"
+            }
+        }
+        .None => ""
+    }
+    out.push("zdoctor watch · scan #$scan_num · interval ${interval_ms}ms$delta_str · Ctrl+C to stop\n")
+    out.push(zdoctor.reporter.render_terminal(report, verbose, use_color))
+    out
+}
+
+pub fn run_watch(
+    scan_opts: zdoctor.scanner.ScanOptions,
+    wopts: WatchOptions,
+) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let cfg = zdoctor.config.load_config(scan_opts.root)
+    let init_metas = zdoctor.fs_walk.collect_file_metas(scan_opts.root, cfg.ignore_files)
+    let last_sig = compute_tree_signature(init_metas)
+
+    let report = zdoctor.scanner.scan_workspace(scan_opts)
+    let last_score = report.summary.score
+    let scan_num: u64 = 1u64
+    write_out(render_watch_banner(
+        report,
+        .None,
+        scan_num,
+        wopts.interval_ms,
+        wopts.verbose,
+        wopts.use_color,
+        wopts.clear_screen,
+    ))
+
+    if wopts.max_cycles == 1u64 {
+        return if report.summary.passed { 0u8 } else { 1u8 }
+    }
+
+    let sleep_ns = (wopts.interval_ms * 1000000u64).to_i64()
+    let cycles: u64 = 1u64
+    while wopts.max_cycles == 0u64 || cycles < wopts.max_cycles {
+        match try std.tasks.sleep(std.time.Duration { ns: sleep_ns }) {
+            .Ok(_) => {}
+            .Err(_) => break,
+        }
+        cycles += 1u64
+        let cur_metas = zdoctor.fs_walk.collect_file_metas(scan_opts.root, cfg.ignore_files)
+        let cur_sig = compute_tree_signature(cur_metas)
+        if cur_sig != last_sig {
+            last_sig = cur_sig
+            scan_num += 1u64
+            let next_report = zdoctor.scanner.scan_workspace(scan_opts)
+            write_out(render_watch_banner(
+                next_report,
+                .Some(last_score),
+                scan_num,
+                wopts.interval_ms,
+                wopts.verbose,
+                wopts.use_color,
+                wopts.clear_screen,
+            ))
+            last_score = next_report.summary.score
+        }
+    }
+
+    0u8
+}

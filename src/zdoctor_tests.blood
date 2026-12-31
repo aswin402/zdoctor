@@ -289,7 +289,7 @@ test "offline scorer normalizes by repo size and baseline filters only new regre
 
     // Baseline containing d1 only -> filtering [d1, d2] leaves only new regression d2
     let base_report = zdoctor.model.ScanReport {
-        version: "0.2.0",
+        version: "0.3.0",
         root: ".",
         diff_ref: "",
         baseline_path: "",
@@ -516,7 +516,7 @@ test "html reporter renders standalone Kurohi dashboard and escapes HTML payload
     )
     let summary = zdoctor.scorer.compute_summary([xss_diag.clone()], 5u64, 75u64)
     let report = zdoctor.model.ScanReport {
-        version: "0.2.0",
+        version: "0.3.0",
         root: ".",
         diff_ref: "",
         baseline_path: "",
@@ -527,7 +527,7 @@ test "html reporter renders standalone Kurohi dashboard and escapes HTML payload
     }
     let html = zdoctor.html_reporter.render_html(report)
     assert html.starts_with("<!DOCTYPE html>")
-    assert html.contains("zdoctor v0.2.0")
+    assert html.contains("zdoctor v0.3.0")
     assert html.contains("Copy AI Prompt")
     assert html.contains("&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;")
     assert !html.contains("<script>alert('xss')</script>")
@@ -545,4 +545,69 @@ test "ci install generates GitHub Actions SARIF workflow for detected stacks" {
         assert wf.contains("upload-sarif@v3")
         assert wf.contains("--threshold 80")
     }
+}
+
+test "fast-stat cache predicate validates positive mtime_ns and exact size" {
+    let entry = zdoctor.cache.CacheFileEntry {
+        rel_path: "src/lib.rs",
+        size: 128u64,
+        mtime_ns: 1700000000000000000,
+        content_hash: "abcd_128",
+        diagnostics: [],
+    }
+    assert zdoctor.cache.is_fast_stat_hit(entry, 128u64, 1700000000000000000)
+    assert !zdoctor.cache.is_fast_stat_hit(entry, 129u64, 1700000000000000000)
+    assert !zdoctor.cache.is_fast_stat_hit(entry, 128u64, 1700000000000000001)
+    // Virtual FS with mtime_ns == 0 always falls back to content hash
+    assert !zdoctor.cache.is_fast_stat_hit(entry, 128u64, 0)
+}
+
+test "watch tree signature detects file mtime or size changes" {
+    let m1 = zdoctor.fs_walk.FileMeta { rel_path: "src/a.ts", abs_path: "src/a.ts", size: 10u64, mtime_ns: 100 }
+    let m2 = zdoctor.fs_walk.FileMeta { rel_path: "src/b.ts", abs_path: "src/b.ts", size: 20u64, mtime_ns: 200 }
+    let s1 = zdoctor.watch.compute_tree_signature([m1.clone(), m2.clone()])
+    let s2 = zdoctor.watch.compute_tree_signature([m2, m1.clone()])
+    assert s1 == s2
+
+    let m2_edited = zdoctor.fs_walk.FileMeta { rel_path: "src/b.ts", abs_path: "src/b.ts", size: 25u64, mtime_ns: 201 }
+    let s3 = zdoctor.watch.compute_tree_signature([m1, m2_edited])
+    assert s1 != s3
+}
+
+test "interactive tui state machine handles navigation, filter, explain, prompt, and quit" {
+    let d1 = zdoctor.model.make_diag("hono/unvalidated-req-json", "hono", "security", "error", "src/a.ts", 5u64, 1u64, "unvalidated", "use zValidator", "zdoctor", "c.req.json()")
+    let d2 = zdoctor.model.make_diag("rust/unwrap-in-prod", "rust", "correctness", "warning", "src/b.rs", 9u64, 1u64, "unwrap", "use ?", "zdoctor", ".unwrap()")
+    let summary = zdoctor.scorer.compute_summary([d1.clone(), d2.clone()], 4u64, 75u64)
+    let report = zdoctor.model.ScanReport {
+        version: "0.3.0",
+        root: ".",
+        diff_ref: "",
+        baseline_path: "",
+        units: [],
+        engines: [],
+        summary: summary,
+        diagnostics: [d1, d2],
+    }
+
+    let st = zdoctor.tui.initial_state()
+    assert st.selected == 0u64
+    assert zdoctor.tui.handle_key(mut st, 106u8, 2u64) == "nav" // 'j'
+    assert st.selected == 1u64
+    assert zdoctor.tui.handle_key(mut st, 107u8, 2u64) == "nav" // 'k'
+    assert st.selected == 0u64
+
+    assert zdoctor.tui.handle_key(mut st, 101u8, 2u64) == "mode" // 'e' explain
+    let exp_frame = zdoctor.tui.render_tui_frame(st, report, false)
+    assert exp_frame.contains("Rule Explanation: hono/unvalidated-req-json")
+
+    assert zdoctor.tui.handle_key(mut st, 112u8, 2u64) == "mode" // 'p' prompt
+    let prm_frame = zdoctor.tui.render_tui_frame(st, report, false)
+    assert prm_frame.contains("AI Coding Agent Fix Prompt")
+
+    assert zdoctor.tui.handle_key(mut st, 115u8, 2u64) == "filter" // 's' -> critical
+    assert st.sev_filter == "critical"
+    assert zdoctor.tui.filtered_diagnostics(report, st.sev_filter).is_empty()
+
+    assert zdoctor.tui.handle_key(mut st, 113u8, 2u64) == "quit" // 'q'
+    assert st.quit
 }

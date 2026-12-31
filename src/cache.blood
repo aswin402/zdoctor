@@ -2,9 +2,25 @@ namespace zdoctor.cache
 
 pub const CACHE_FILENAME: str = ".zdoctor-cache.json"
 
+@derive(std.Eq, Copy)
+pub struct RulesetFlags {
+    run_python: bool
+    run_hono: bool
+    run_bun: bool
+    run_react: bool
+    run_flutter: bool
+    run_rust: bool
+    run_blood: bool
+    has_structlog: bool
+    has_pino: bool
+    is_nextjs: bool
+}
+
 @derive(std.Eq, std.Json)
 pub struct CacheFileEntry {
     rel_path: str
+    size: u64
+    mtime_ns: i64
     content_hash: str
     diagnostics: Vec<zdoctor.model.Diagnostic>
 }
@@ -22,20 +38,12 @@ pub fn compute_content_hash(content: str) -> str {
     "${hex}_${content.len()}"
 }
 
-pub fn compute_ruleset_hash(
-    version: str,
-    run_python: bool,
-    run_hono: bool,
-    run_bun: bool,
-    run_react: bool,
-    run_flutter: bool,
-    run_rust: bool,
-    run_blood: bool,
-    has_structlog: bool,
-    has_pino: bool,
-    is_nextjs: bool,
-) -> str {
-    let payload = "$version|py=$run_python|hono=$run_hono|bun=$run_bun|react=$run_react|fl=$run_flutter|rs=$run_rust|bl=$run_blood|sl=$has_structlog|pino=$has_pino|next=$is_nextjs"
+pub fn is_fast_stat_hit(entry: CacheFileEntry, size: u64, mtime_ns: i64) -> bool {
+    mtime_ns > 0 && entry.mtime_ns == mtime_ns && entry.size == size
+}
+
+pub fn compute_ruleset_hash(version: str, f: RulesetFlags) -> str {
+    let payload = "$version|py=${f.run_python}|hono=${f.run_hono}|bun=${f.run_bun}|react=${f.run_react}|fl=${f.run_flutter}|rs=${f.run_rust}|bl=${f.run_blood}|sl=${f.has_structlog}|pino=${f.has_pino}|next=${f.is_nextjs}"
     let h = std.hash.fnv1a(std.bytes.of_str(payload).view_of())
     std.text.fmt_hex_u64(h, 16u64)
 }

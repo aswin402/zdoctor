@@ -1,43 +1,45 @@
 namespace zdoctor.cli
 
-test "cli version, help, rules list/explain, init, init-skill, detect, and offline scan" {
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+test "cli version, help, rules list/explain, init, init-skill, detect, watch, tui, and offline scan" {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
         assert run(["--version"]) == 0u8
         let vout = std.sys.Stdio.Capture.stdout_text()?
         assert vout.trim() == VERSION
     }
 
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
         assert run(["--help"]) == 0u8
         let hout = std.sys.Stdio.Capture.stdout_text()?
         assert hout.contains("zdoctor")
         assert hout.contains("React")
         assert hout.contains("Flutter")
         assert hout.contains("Hono")
+        assert hout.contains("watch")
+        assert hout.contains("tui")
         assert hout.contains("mcp")
     }
 
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
         assert run(["rules", "list", "hono"]) == 0u8
         let rout = std.sys.Stdio.Capture.stdout_text()?
         assert rout.contains("hono/unvalidated-req-json")
         assert rout.contains("hono/wildcard-cors-credentials")
     }
 
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
         assert run(["rules", "explain", "fastapi/missing-await"]) == 0u8
         let eout = std.sys.Stdio.Capture.stdout_text()?
         assert eout.contains("fastapi/missing-await")
         assert eout.contains("How to fix")
     }
 
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
         assert run(["rules", "explain", "nope/does-not-exist"]) == 1u8
         let err = std.sys.Stdio.Capture.stderr_text()?
         assert err.contains("unknown rule")
     }
 
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("proj")?
         assert run(["init", "proj"]) == 0u8
         assert std.sys.Fs.exists("proj/zdoctor.json")?
@@ -45,7 +47,7 @@ test "cli version, help, rules list/explain, init, init-skill, detect, and offli
         assert std.sys.Fs.exists("proj/.agents/skills/zdoctor/SKILL.md")?
     }
 
-    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.MemFs, std.sys.Process.Test, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("repo/src")?
         std.sys.write_text("repo/package.json", "{\"dependencies\":{\"hono\":\"^4.0.0\"}}")?
         std.sys.write_text("repo/src/index.ts", "import { Hono } from 'hono'\nconst app = new Hono()\napp.post('/u', async (c) => { const x = await c.req.json(); return c.json(x) })\nexport default app\n")?
@@ -60,5 +62,11 @@ test "cli version, help, rules list/explain, init, init-skill, detect, and offli
         let sarif = std.sys.Stdio.Capture.stdout_text()?
         assert sarif.contains("\"version\": \"2.1.0\"")
         assert sarif.contains("hono/unvalidated-req-json")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let wcode = run(["watch", "repo", "--no-external", "--no-clear", "--no-color", "--cycles", "1"])
+        assert wcode == 0u8 || wcode == 1u8
+        let wout = std.sys.Stdio.Capture.stdout_text()?
+        assert wout.contains("zdoctor watch · scan #1")
     }
 }

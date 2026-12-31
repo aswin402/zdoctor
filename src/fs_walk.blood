@@ -8,6 +8,14 @@ pub struct SourceFile {
     lines: Vec<str>
 }
 
+@derive(std.Eq)
+pub struct FileMeta {
+    rel_path: str
+    abs_path: str
+    size: u64
+    mtime_ns: i64
+}
+
 pub const MAX_FILE_BYTES: u64 = 1048576u64
 
 pub fn is_default_skip_dir(name: str) -> bool {
@@ -206,4 +214,95 @@ pub fn collect_source_files_lazy(root: str, extra_ignores: Vec<str>) -> Vec<Sour
     let files: Vec<SourceFile> = []
     walk_recursive(root, "", patterns, 0u64, false, mut files)
     files
+}
+
+priv fn walk_meta_recursive(
+    root: str,
+    rel_dir: str,
+    ignore_patterns: Vec<str>,
+    depth: u64,
+    mut out: Vec<FileMeta>,
+) needs { std.sys.Fs } {
+    if depth > 14u64 {
+        return
+    }
+    let cur_abs = if rel_dir.is_empty() {
+        root.clone()
+    } else {
+        std.path.join(root, rel_dir)
+    }
+    let entries = match try std.sys.Fs.list(cur_abs) {
+        .Ok(es) => es,
+        .Err(_) => return,
+    }
+    for entry in entries {
+        let name = entry.name.clone()
+        let child_rel = if rel_dir.is_empty() {
+            name.clone()
+        } else {
+            "$rel_dir/$name"
+        }
+
+        if entry.kind == std.sys.FileKind.Dir {
+            if is_default_skip_dir(name) {
+                continue
+            }
+            if name.starts_with(".") && name != ".github" {
+                continue
+            }
+            if should_ignore_path(child_rel, ignore_patterns) {
+                continue
+            }
+            walk_meta_recursive(root, child_rel, ignore_patterns, depth + 1u64, mut out)
+        } else if entry.kind == std.sys.FileKind.File {
+            if !is_supported_source_ext(child_rel) {
+                continue
+            }
+            if should_ignore_path(child_rel, ignore_patterns) {
+                continue
+            }
+            let abs = std.path.join(root, child_rel)
+            match try std.sys.Fs.lstat(abs) {
+                .Ok(st) => {
+                    if st.len <= MAX_FILE_BYTES {
+                        out.push(FileMeta {
+                            rel_path: child_rel,
+                            abs_path: abs,
+                            size: st.len,
+                            mtime_ns: st.modified.ns,
+                        })
+                    }
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+}
+
+pub fn collect_file_metas(root: str, extra_ignores: Vec<str>) -> Vec<FileMeta> needs { std.sys.Fs } {
+    let patterns = load_gitignore_patterns(root)
+    for p in extra_ignores {
+        patterns.push(p.clone())
+    }
+    let metas: Vec<FileMeta> = []
+    walk_meta_recursive(root, "", patterns, 0u64, mut metas)
+    metas
+}
+
+pub fn read_source_file(meta: FileMeta, eager_lines: bool) -> Option<SourceFile> needs { std.sys.Fs } {
+    let bytes = match try std.sys.Fs.read_regular_bounded(meta.abs_path, MAX_FILE_BYTES) {
+        .Ok(b) => b,
+        .Err(_) => return .None,
+    }
+    let text = match try bytes.to_str() {
+        .Ok(s) => s,
+        .Err(_) => return .None,
+    }
+    let lines: Vec<str> = if eager_lines { text.lines() } else { [] }
+    .Some(SourceFile {
+        rel_path: meta.rel_path.clone(),
+        abs_path: meta.abs_path.clone(),
+        content: text,
+        lines: lines,
+    })
 }

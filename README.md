@@ -20,11 +20,11 @@
 
 ---
 
-### One 1.4 MB Native Binary to Audit Every Stack in Your Monorepo
+### One 1.5 MB Native Binary to Audit Every Stack in Your Monorepo
 
 > *Modern polyglot repos mix React or Flutter frontends with Hono/Bun, FastAPI, or Rust backends — forcing humans and AI coding agents to juggle a dozen slow, cloud-tethered, or fragmented linters just to know if a change is safe to ship.*
 
-**zdoctor** is a 100% offline, zero-telemetry universal code health doctor written in native **Blood (`v0.0.24`)** covering **React, Flutter, Python, Rust, Bun, Hono, and Blood** (plus `zpkg` workspace invariants). It combines a 2-layer architecture — parallel orchestration of 13 best-in-class native ecosystem analyzers alongside 58 built-in string/comment-aware framework rules — into a single deterministic **0–100 health score**, incremental scan caching, safe **`--fix`** remediation, standalone Kurohi HTML reports, prioritized **`NEEDEDFIX.md`**, SARIF 2.1.0, and a native **MCP stdio server**.
+**zdoctor** is a 100% offline, zero-telemetry universal code health doctor written in native **Blood (`v0.0.24`)** covering **React, Flutter, Python, Rust, Bun, Hono, and Blood** (plus `zpkg` workspace invariants). It combines a 2-layer architecture — parallel orchestration of 13 best-in-class native ecosystem analyzers alongside 58 built-in string/comment-aware framework rules — into a single deterministic **0–100 health score**, fast-stat incremental caching (**6.83× warm speedup**), live **`zdoctor watch`** & native **`zdoctor tui`**, safe **`--fix`** remediation, standalone Kurohi HTML reports, prioritized **`NEEDEDFIX.md`**, SARIF 2.1.0, and a native **MCP stdio server**.
 
 ---
 
@@ -47,8 +47,8 @@
       <p>Zero telemetry, zero cloud score APIs. Computes a codebase-size-normalized 0–100 score, category sub-scores, and Top Priority Fixes — plus <code>--diff [REF] --scope files|lines|contextual</code> hunk scoping, fingerprint <code>--baseline</code> gates, and <code>--fix</code> with before/after score deltas.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>Built for AI Coding Agents &amp; CI</h3>
-      <p>Writes a prioritized <code>NEEDEDFIX.md</code> checklist, renders standalone Kurohi <code>--format html</code> dashboards and SARIF 2.1.0 reports, bootstraps GitHub Actions via <code>zdoctor ci install</code>, scaffolds agent skills via <code>zdoctor init-skill</code>, and ships a native MCP server via <code>zdoctor mcp</code>.</p>
+      <h3>Built for AI Coding Agents, Live TUI &amp; CI</h3>
+      <p>Browse issues interactively in <code>zdoctor tui</code>, re-score live with <code>zdoctor watch</code>, generate standalone Kurohi <code>--format html</code> and SARIF 2.1.0 reports, bootstrap CI via <code>zdoctor ci install</code>, write <code>NEEDEDFIX.md</code>, or connect via native <code>zdoctor mcp</code>.</p>
     </td>
   </tr>
 </table>
@@ -73,6 +73,12 @@ curl -fsSL https://raw.githubusercontent.com/aswin402/zdoctor/main/install.sh | 
 
 # Scan any single-stack project or polyglot monorepo
 zdoctor . --verbose
+
+# Browse diagnostics interactively in the native zero-lag TUI
+zdoctor tui .
+
+# Live-watch edits and re-score automatically via fast-stat cache
+zdoctor watch .
 
 # Generate a standalone interactive Kurohi HTML dashboard
 zdoctor . --format html --output report.html --no-md
@@ -119,22 +125,22 @@ Exposed MCP tools: `zdoctor_scan`, `zdoctor_detect`, `zdoctor_rules`, and `zdoct
 
 ## Visual Benchmark Breakdown
 
-Measured locally on Linux x86-64 using the compiled native Blood binary (`./zdoctor`, **1.4 MB**, `--no-external --score --no-md`, median of 5 runs across synthetic 6-stack polyglot monorepos containing React/Next.js, Hono/Bun, Flutter/Dart, Python/FastAPI, and Rust/Tokio files).
+Measured locally on Linux x86-64 using the compiled portable native Blood binary (`./zdoctor`, **1.5 MB**, `BLOOD_CPU=generic`, `--no-external --score --no-md`, median of 5–7 runs across synthetic polyglot monorepos containing React/Next.js, Hono/Bun, Flutter/Dart, Python/FastAPI, and Rust/Tokio files).
 
 ### Polyglot Native Scan Latency (Lower Is Better)
 
 ```text
-CLI cold start (--version)            █                                   2.7 ms
-15 files  (6-stack small repo)        ██████                             21.5 ms
-100 files (6-stack medium repo)       ██████████                         37.1 ms
-500 files (~40k LOC, warm cache)      ██████████████████████████████████ 133.2 ms
-500 files (~40k LOC, cold scan)       ████████████████████████████████████████ 154.7 ms
+CLI cold start (--version)                 █                                   2.7 ms
+15 files  (6-stack small repo)             █████                              21.5 ms
+500 files (~40k LOC, fast-stat warm)       ██████                             25.2 ms  (6.83x faster)
+100 files (6-stack medium repo)            █████████                          37.1 ms
+500 files (~40k LOC, cold scan)            ████████████████████████████████████████ 172.4 ms
 ```
 
 ### Footprint & Runtime Overhead
 
 ```text
-zdoctor binary size              ██                                        1.4 MB
+zdoctor binary size              ██                                        1.5 MB
 External runtime required        ▏                                         0 MB (native)
 Cloud API / telemetry calls      ▏                                         0 (100% offline)
 ```
@@ -187,6 +193,8 @@ flowchart LR
 | Command | Purpose |
 | :--- | :--- |
 | `zdoctor [PATH] [--verbose]` | Scan workspace, print health score card, and write `NEEDEDFIX.md` |
+| `zdoctor tui [PATH]` | Launch interactive keyboard TUI (`j`/`k`, `s` filter, `e` explain, `p` prompt, `f` fix, `r` rescan, `q` quit) |
+| `zdoctor watch [PATH] [--interval MS]` | Live-watch workspace and re-score automatically on file changes |
 | `zdoctor scan [PATH] --no-external` | Run built-in native Blood rules only across all detected stacks |
 | `zdoctor scan [PATH] --score` | Print only the 0–100 integer score (ideal for shell scripts and CI) |
 | `zdoctor scan [PATH] --format json` | Emit machine-readable JSON report (reusable as `--baseline`) |
@@ -262,8 +270,8 @@ blood check && blood lint && blood build zdoctor.main -o ./zdoctor
 - [x] Core polyglot workspace detector, 48 built-in rules across 6 stacks + universal (`v0.0.1`, see [`CHANGELOG.md`](./CHANGELOG.md))
 - [x] String/comment-aware masking, Blood Stack #7 (`58` rules + `13` engines), hunk-level `--scope files|lines|contextual`, safe `--fix`, `zpkg` stack-drift checks, `install.sh`, and CI (`v0.1.0`)
 - [x] Incremental scan cache (`.zdoctor-cache.json`), standalone Kurohi `--format html` dashboard, `zdoctor ci install`, and prebuilt GitHub Releases (`v0.2.0`)
-- [ ] Interactive terminal UI mode (`zdoctor tui` via `pkg/tui`) and `mtime`-indexed fast-stat cache
-- [ ] Live watch mode (`zdoctor watch` via `pkg/watch`)
+- [x] Fast-stat `(mtime, size)` cache (**6.83× warm speedup**), live `zdoctor watch`, and native interactive `zdoctor tui` (`v0.3.0`)
+- [ ] Optional `pkg/tree_sitter` AST upgrades for deep JS/JSX rules and cross-file symbol graph checks
 
 **Contributing:** Fork the repo, create a feature branch (`feat/your-change`), ensure `blood test && blood check && blood lint` passes cleanly, and open a pull request.
 
@@ -295,11 +303,11 @@ blood check && blood lint && blood build zdoctor.main -o ./zdoctor
 </div>
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[release-shield]: https://img.shields.io/badge/RELEASE-v0.2.0-ff2414?style=for-the-badge&labelColor=0d090a
+[release-shield]: https://img.shields.io/badge/RELEASE-v0.3.0-ff2414?style=for-the-badge&labelColor=0d090a
 [release-url]: ./CHANGELOG.md
 [ci-shield]: https://img.shields.io/github/actions/workflow/status/aswin402/zdoctor/ci.yml?style=for-the-badge&labelColor=0d090a&color=5ee6b0&label=CI
 [ci-url]: https://github.com/aswin402/zdoctor/actions
-[runtime-shield]: https://img.shields.io/badge/NATIVE-BLOOD%201.4MB-ff8c42?style=for-the-badge&labelColor=0d090a
+[runtime-shield]: https://img.shields.io/badge/NATIVE-BLOOD%201.5MB-ff8c42?style=for-the-badge&labelColor=0d090a
 [quickstart-url]: #quick-start
 [rules-shield]: https://img.shields.io/badge/RULES-58%20%2B%2013%20ENGINES-ffd07b?style=for-the-badge&labelColor=0d090a
 [rules-url]: #rules
